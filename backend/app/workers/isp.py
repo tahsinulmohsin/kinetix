@@ -12,7 +12,8 @@ import httpx
 from ..config import settings
 from ..db import get_db, get_setting
 from .alerts import alert_manager
-from .bandwidth import MiWiFiClient
+from .bandwidth import bandwidth_monitor
+from .routers import RouterConfig, RouterProvider, create_provider
 
 logger = logging.getLogger("netmon.isp")
 
@@ -45,7 +46,8 @@ class IspMonitor:
     """Tracks assigned ISP/WAN IP, ISP name/ASN, CGNAT state, and connection session duration."""
 
     def __init__(self) -> None:
-        self._client = MiWiFiClient()
+        self._provider: Optional[RouterProvider] = None
+        self._provider_id: str = ""
         self._last_public_fetch: float = 0.0
         self._last_router_uptime: Optional[int] = None
         self._lock = asyncio.Lock()
@@ -76,58 +78,16 @@ class IspMonitor:
             "session_uptime_sec": uptime_sec,
         }
 
-    async def _fetch_router_wan(self, http: httpx.AsyncClient, url: str, password: str) -> Optional[dict[str, Any]]:
-        if not url or not password:
+    async def _fetch_router_wan(self, http: httpx.AsyncClient, cfg: RouterConfig) -> Optional[dict[str, Any]]:
+        if cfg.provider == "none":
             return None
         try:
-            if not self._client.token or self._client.base_url != url.strip().rstrip("/"):
-                ok, _, _ = await self._client.login(http, url, password)
-                if not ok:
-                    return None
-            wan_resp = await self._client._get_api(http, "xqnetwork/wan_info")
-            if wan_resp is None:
-                ok, _, _ = await self._client.login(http, url, password)
-                if not ok:
-                    return None
-                wan_resp = await self._client._get_api(http, "xqnetwork/wan_info")
-            if not wan_resp:
-                return None
-
-            info = wan_resp.get("info") or {}
-            details = info.get("details") or {}
-            ipv6_info = info.get("ipv6_info") or {}
-            ip6_list = ipv6_info.get("ip6addr") or []
-            ipv6_addr = str(ip6_list[0]).split("/")[0] if ip6_list else ""
-
-            wan_type = str(details.get("wanType") or "").lower()
-            link_up = bool(int(info.get("link") or 0) == 1)
-            uptime_sec = max(0, int(info.get("uptime") or 0))
-            wan_ip = ""
-
-            # Only extract IP/status from pppoe_status — never touch username/password
-            if wan_type == "pppoe":
-                pppoe = await self._client._get_api(http, "xqnetwork/pppoe_status")
-                if pppoe:
-                    ip_obj = pppoe.get("ip") or {}
-                    wan_ip = str(ip_obj.get("address") or "").strip()
-                    if pppoe.get("status") == 2:
-                        link_up = True
-            else:
-                ip_arr = info.get("ipv4") or []
-                if isinstance(ip_arr, list) and ip_arr:
-                    first = ip_arr[0]
-                    if isinstance(first, dict):
-                        wan_ip = str(first.get("ip") or "").strip()
-
-            return {
-                "wan_type": wan_type,
-                "link_up": link_up,
-                "router_uptime_sec": uptime_sec,
-                "wan_ip": wan_ip,
-                "ipv6_addr": ipv6_addr,
-            }
+            if self._provider is None or self._provider_id != cfg.provider:
+                self._provider = create_provider(cfg.provider, self_mac=bandwidth_monitor.self_mac)
+                self._provider_id = cfg.provider
+            return await self._provider.fetch_wan_info(http, cfg)
         except Exception as exc:
-            logger.debug("Router WAN fetch failed: %s", exc.__class__.__name__)
+            logger.debug("Router WAN fetch failed (%s): %s", cfg.provider, exc.__class__.__name__)
             return None
 
     async def _fetch_public_isp(self, http: httpx.AsyncClient) -> Optional[dict[str, str]]:
@@ -292,11 +252,17 @@ class IspMonitor:
         async with self._lock:
             now = int(time.time())
             db = await get_db()
-            router_url = (await get_setting(db, "router_url", settings.router_url)).strip().rstrip("/")
-            router_password = await get_setting(db, "router_password", settings.router_password)
+            cfg = RouterConfig(
+                provider=(await get_setting(db, "router_provider", settings.router_provider)).strip().lower() or "miwifi",
+                url=(await get_setting(db, "router_url", settings.router_url)).strip().rstrip("/"),
+                username=(await get_setting(db, "router_username", settings.router_username)).strip(),
+                password=await get_setting(db, "router_password", settings.router_password),
+                wan_iface=(await get_setting(db, "router_wan_iface", settings.router_wan_iface)).strip(),
+                snmp_community=(await get_setting(db, "router_snmp_community", settings.router_snmp_community)).strip() or "public",
+            )
 
             async with httpx.AsyncClient(timeout=5.0) as http:
-                wan = await self._fetch_router_wan(http, router_url, router_password)
+                wan = await self._fetch_router_wan(http, cfg)
 
                 reconnected = False
                 if wan is not None:

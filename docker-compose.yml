@@ -35,7 +35,7 @@ x-casaos:
   author: self
   category: Network
   description:
-    en_us: "Kinetix — self-hosted homelab network monitor with live bandwidth, AdGuard activity, device inventory, and latency telemetry."
+    en_us: "Kinetix — self-hosted homelab network monitor with multi-router support, live bandwidth, AdGuard activity, device inventory, host vitals, and latency telemetry."
   hostname: ""
   icon: http://192.168.31.10:8090/kinetix-icon.png
   index: /

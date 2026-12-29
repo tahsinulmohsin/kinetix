@@ -67,7 +67,8 @@ export function SpeedMonitor({ data, range, onRangeChange, loading, onNavigate }
 
   const net = data?.network
   const series = data?.series || []
-  const isRouter = data?.source === 'miwifi'
+  const isRouter = Boolean(data?.source && data.source !== 'host_interface')
+  const providerName = data?.router_status?.provider_name || 'router'
 
   const capacityBps = Math.max(1, ((net?.capacity_mbps || 200) * 1_000_000) / 8)
   const combinedBps = (net?.down_bps || 0) + (net?.up_bps || 0)
@@ -234,8 +235,8 @@ export function SpeedMonitor({ data, range, onRangeChange, loading, onNavigate }
             <h2 className="text-[15px] font-medium text-[#ededed]">Live speed monitor</h2>
             <p className="text-[12px] text-[#85858b] mt-0.5">
               {isRouter
-                ? 'Whole-network WAN throughput and per-device traffic from Xiaomi router'
-                : 'Showing server interface only (enp1s0) until Xiaomi router password is configured'}
+                ? `Whole-network WAN throughput from ${providerName}`
+                : 'Showing server interface only — configure a router integration (Xiaomi, OpenWrt, MikroTik, AsusWRT, or SNMP) for WAN traffic'}
             </p>
           </div>
 

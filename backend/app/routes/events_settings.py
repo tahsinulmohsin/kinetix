@@ -10,6 +10,7 @@ from ..auth import extract_session_from_ws, get_current_user
 from ..db import get_all_settings, get_db, set_setting
 from ..workers.adguard import get_adguard_status, invalidate_rules_cache, test_adguard_connection
 from ..workers.bandwidth import bandwidth_monitor, invalidate_router_session, test_router_connection
+from ..workers.routers import PROVIDER_CATALOG, ROUTER_PROVIDERS
 from ..workers.speedtest import get_speedtest_status, poll_speedtest_once
 from ..ws_manager import hub
 
@@ -20,8 +21,12 @@ class SettingsUpdateBody(BaseModel):
     adguard_url: Optional[str] = None
     adguard_user: Optional[str] = None
     adguard_pass: Optional[str] = None
+    router_provider: Optional[str] = None
     router_url: Optional[str] = None
+    router_username: Optional[str] = None
     router_password: Optional[str] = None
+    router_wan_iface: Optional[str] = None
+    router_snmp_community: Optional[str] = None
     wan_capacity_mbps: Optional[int] = None
     speedtest_url: Optional[str] = None
     speedtest_token: Optional[str] = None
@@ -44,7 +49,10 @@ class BackupImportBody(BaseModel):
 
 NON_SECRET_SETTING_KEYS = {
     "adguard_url",
+    "router_provider",
     "router_url",
+    "router_username",
+    "router_wan_iface",
     "wan_capacity_mbps",
     "speedtest_url",
     "daily_device_quota_gb",
@@ -64,8 +72,12 @@ class AdGuardTestBody(BaseModel):
 
 
 class RouterTestBody(BaseModel):
-    url: str
+    provider: Optional[str] = None
+    url: str = ""
+    username: str = ""
     password: str = ""
+    wan_iface: str = ""
+    snmp_community: str = ""
 
 
 class PingTargetBody(BaseModel):
@@ -131,6 +143,7 @@ async def read_settings(_: dict = Depends(get_current_user)):
     # Mask stored password while indicating whether one is saved
     has_pass = bool(raw.get("adguard_pass"))
     has_router_pass = bool(raw.get("router_password"))
+    has_router_community = bool(raw.get("router_snmp_community"))
     has_st_token = bool(raw.get("speedtest_token"))
     safe = {
         **raw,
@@ -138,6 +151,8 @@ async def read_settings(_: dict = Depends(get_current_user)):
         "adguard_has_pass": has_pass,
         "router_password": "",
         "router_has_pass": has_router_pass,
+        "router_snmp_community": "",
+        "router_has_community": has_router_community,
         "speedtest_token": "",
         "speedtest_has_token": has_st_token,
     }
@@ -170,6 +185,7 @@ async def read_settings(_: dict = Depends(get_current_user)):
         "settings": safe,
         "adguard_status": get_adguard_status(),
         "router_status": bandwidth_monitor.get_router_status(),
+        "router_providers": PROVIDER_CATALOG,
         "speedtest_status": get_speedtest_status(),
         "ping_targets": targets,
     }
@@ -185,11 +201,26 @@ async def write_settings(body: SettingsUpdateBody, _: dict = Depends(get_current
     if body.adguard_pass is not None and body.adguard_pass != "":
         await set_setting(db, "adguard_pass", body.adguard_pass)
     router_changed = False
+    if body.router_provider is not None:
+        pid = body.router_provider.strip().lower()
+        if pid not in ROUTER_PROVIDERS:
+            raise HTTPException(status_code=400, detail=f"Unsupported router provider: {pid}")
+        await set_setting(db, "router_provider", pid)
+        router_changed = True
     if body.router_url is not None:
         await set_setting(db, "router_url", body.router_url.strip().rstrip("/"))
         router_changed = True
+    if body.router_username is not None:
+        await set_setting(db, "router_username", body.router_username.strip())
+        router_changed = True
     if body.router_password is not None and body.router_password != "":
         await set_setting(db, "router_password", body.router_password)
+        router_changed = True
+    if body.router_wan_iface is not None:
+        await set_setting(db, "router_wan_iface", body.router_wan_iface.strip())
+        router_changed = True
+    if body.router_snmp_community is not None and body.router_snmp_community != "":
+        await set_setting(db, "router_snmp_community", body.router_snmp_community.strip())
         router_changed = True
     if body.wan_capacity_mbps is not None:
         await set_setting(db, "wan_capacity_mbps", str(max(1, min(10000, body.wan_capacity_mbps))))
@@ -229,11 +260,21 @@ async def test_adguard(body: AdGuardTestBody, _: dict = Depends(get_current_user
 @router.post("/api/settings/router/test")
 async def test_router(body: RouterTestBody, _: dict = Depends(get_current_user)):
     db = await get_db()
-    password = body.password
-    if not password:
-        raw = await get_all_settings(db)
-        password = raw.get("router_password", "")
-    return await test_router_connection(body.url, password)
+    raw = await get_all_settings(db)
+    provider = (body.provider or raw.get("router_provider") or "miwifi").strip().lower()
+    url = body.url.strip() or raw.get("router_url", "")
+    username = body.username if body.username != "" else raw.get("router_username", "")
+    password = body.password if body.password != "" else raw.get("router_password", "")
+    wan_iface = body.wan_iface if body.wan_iface != "" else raw.get("router_wan_iface", "")
+    community = body.snmp_community if body.snmp_community != "" else raw.get("router_snmp_community", "public")
+    return await test_router_connection(
+        url=url,
+        password=password,
+        provider=provider,
+        username=username,
+        wan_iface=wan_iface,
+        snmp_community=community,
+    )
 
 
 @router.post("/api/targets")

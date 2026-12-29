@@ -346,6 +346,8 @@ async def device_controls(device_id: int, _: dict = Depends(get_current_user)):
     ip = (row["ip"] or "").strip()
     mac_l = (row["mac"] or "").lower().strip()
     meta_map = bandwidth_monitor.get_router_device_meta()
+    caps = bandwidth_monitor.get_router_capabilities()
+    pause_supported = bool(caps.get("device_pause", False))
     meta = meta_map.get(mac_l) or {}
     wan_allowed = bool(meta.get("wan_allowed", True))
     protected = ip in (settings.gateway_ip, "192.168.31.10", "127.0.0.1")
@@ -356,7 +358,8 @@ async def device_controls(device_id: int, _: dict = Depends(get_current_user)):
     }
     return {
         "wan_allowed": wan_allowed,
-        "can_pause": has_mac and not protected,
+        "can_pause": has_mac and not protected and pause_supported,
+        "pause_supported": pause_supported,
         "protected": protected,
         "blocked_services": ag.get("blocked_services", []),
         "adguard_connected": bool(ag.get("adguard_connected", False)),
@@ -385,7 +388,7 @@ async def device_set_internet(device_id: int, body: DeviceInternetBody, _: dict 
         severity="info",
         source=f"control:{mac.lower()}",
         title=f"{'Paused' if body.paused else 'Resumed'} internet for {label}",
-        detail=f"Updated Xiaomi router MAC filter for {mac.upper()}.",
+        detail=f"Updated router internet filter for {mac.upper()}.",
     )
     return res
 

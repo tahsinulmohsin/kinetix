@@ -355,7 +355,13 @@ export function DeviceDrawer({ device, activeServices = [], lastDomain = '', onC
                   type="button"
                   onClick={toggleInternet}
                   disabled={ctrlBusy || !controls.can_pause}
-                  title={controls.protected ? 'Gateway and server cannot be paused' : undefined}
+                  title={
+                    controls.protected
+                      ? 'Gateway and server cannot be paused'
+                      : controls.pause_supported === false
+                        ? 'Internet pause is not supported by the current router provider'
+                        : undefined
+                  }
                   className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                     controls.wan_allowed
                       ? 'btn-secondary text-[#ededed]'

@@ -23,8 +23,12 @@ class Settings(BaseSettings):
     adguard_pass: str = ""
     adguard_poll_sec: int = 4
 
+    router_provider: str = "miwifi"
     router_url: str = "http://192.168.31.1"
+    router_username: str = ""
     router_password: str = ""
+    router_wan_iface: str = ""
+    router_snmp_community: str = "public"
     bandwidth_poll_sec: int = 2
     wan_capacity_mbps: int = 200
 

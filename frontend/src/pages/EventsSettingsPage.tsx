@@ -1,8 +1,35 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Check, CheckCircle, DownloadSimple, PencilSimple, Plus, Trash, UploadSimple, WarningCircle } from '@phosphor-icons/react'
 import { apiFetch } from '../lib/api'
-import type { AdGuardStatus, EventItem, RouterStatus, ServiceRule, SettingsMap, SpeedtestStatus, TelemetryTarget } from '../types'
+import type {
+  AdGuardStatus,
+  EventItem,
+  RouterProviderMeta,
+  RouterStatus,
+  ServiceRule,
+  SettingsMap,
+  SpeedtestStatus,
+  TelemetryTarget,
+} from '../types'
 import { formatRelativeTime } from '../lib/format'
+
+const DEFAULT_ROUTER_PROVIDERS: RouterProviderMeta[] = [
+  { id: 'miwifi', name: 'Xiaomi MiWiFi', description: 'WAN speed, per-device usage, Wi-Fi signal, hostnames, PPPoE uptime, and pause.', capabilities: { wan_speed: true, per_device_bandwidth: true, wifi_signal: true, device_names: true, device_pause: true, wan_info: true }, fields: ['url', 'password'] },
+  { id: 'openwrt', name: 'OpenWrt', description: 'Uses /ubus JSON-RPC for WAN speed, DHCP names, Wi-Fi signal, and WAN info.', capabilities: { wan_speed: true, per_device_bandwidth: false, wifi_signal: true, device_names: true, device_pause: false, wan_info: true }, fields: ['url', 'username', 'password', 'wan_iface'] },
+  { id: 'mikrotik', name: 'MikroTik RouterOS', description: 'Uses RouterOS v7+ REST API for WAN speed, DHCP names, Wi-Fi signal, uptime, and pause.', capabilities: { wan_speed: true, per_device_bandwidth: false, wifi_signal: true, device_names: true, device_pause: true, wan_info: true }, fields: ['url', 'username', 'password', 'wan_iface'] },
+  { id: 'asuswrt', name: 'AsusWRT / Merlin', description: 'Uses HTTP API for WAN counters, client names, Wi-Fi signal, and WAN IP.', capabilities: { wan_speed: true, per_device_bandwidth: false, wifi_signal: true, device_names: true, device_pause: false, wan_info: true }, fields: ['url', 'username', 'password'] },
+  { id: 'snmp', name: 'SNMP v2c (Generic)', description: 'Works with pfSense, OPNsense, Ubiquiti, TP-Link, Linux gateways, and SNMPv2c routers.', capabilities: { wan_speed: true, per_device_bandwidth: false, wifi_signal: false, device_names: false, device_pause: false, wan_info: true }, fields: ['url', 'snmp_community', 'wan_iface'] },
+  { id: 'none', name: 'None (Server interface only)', description: 'No router API required. Monitors the server interface while keeping DNS and discovery active.', capabilities: { wan_speed: false, per_device_bandwidth: false, wifi_signal: false, device_names: false, device_pause: false, wan_info: false }, fields: [] },
+]
+
+const CAP_LABELS: Array<[keyof RouterProviderMeta['capabilities'], string]> = [
+  ['wan_speed', 'WAN speed'],
+  ['per_device_bandwidth', 'Per-device usage'],
+  ['wifi_signal', 'Wi-Fi signal'],
+  ['device_names', 'Device names'],
+  ['device_pause', 'Internet pause'],
+  ['wan_info', 'WAN info'],
+]
 
 const TARGET_PRESETS: Array<{ name: string; target: string; probe_type: 'icmp' | 'http' | 'tcp'; role: 'service' | 'isp' }> = [
   { name: 'Jellyfin', target: 'http://127.0.0.1:8096/', probe_type: 'http', role: 'service' },
@@ -32,8 +59,13 @@ export function EventsSettingsPage({ onEventsChanged }: EventsSettingsPageProps)
   const [agBusy, setAgBusy] = useState(false)
   const [saveMsg, setSaveMsg] = useState('')
 
+  const [rtProviders, setRtProviders] = useState<RouterProviderMeta[]>(DEFAULT_ROUTER_PROVIDERS)
+  const [rtProvider, setRtProvider] = useState('miwifi')
   const [rtUrl, setRtUrl] = useState('http://192.168.31.1')
+  const [rtUser, setRtUser] = useState('')
   const [rtPass, setRtPass] = useState('')
+  const [rtWanIface, setRtWanIface] = useState('')
+  const [rtCommunity, setRtCommunity] = useState('')
   const [rtCap, setRtCap] = useState('200')
   const [rtBusy, setRtBusy] = useState(false)
   const [rtSaveMsg, setRtSaveMsg] = useState('')
@@ -69,19 +101,23 @@ export function EventsSettingsPage({ onEventsChanged }: EventsSettingsPageProps)
   const loadAll = useCallback(async () => {
     const [evRes, stRes, rlRes] = await Promise.all([
       apiFetch<{ events: EventItem[] }>(`/api/events?severity=${sevFilter}`),
-      apiFetch<{ settings: SettingsMap; adguard_status: AdGuardStatus; router_status?: RouterStatus; speedtest_status?: SpeedtestStatus; ping_targets: TelemetryTarget[] }>('/api/settings'),
+      apiFetch<{ settings: SettingsMap; adguard_status: AdGuardStatus; router_status?: RouterStatus; router_providers?: RouterProviderMeta[]; speedtest_status?: SpeedtestStatus; ping_targets: TelemetryTarget[] }>('/api/settings'),
       apiFetch<{ rules: ServiceRule[] }>('/api/rules'),
     ])
     setEvents(evRes.events)
     setSettings(stRes.settings)
     setAdguardStatus(stRes.adguard_status)
     if (stRes.router_status) setRouterStatus(stRes.router_status)
+    if (stRes.router_providers && stRes.router_providers.length > 0) setRtProviders(stRes.router_providers)
     if (stRes.speedtest_status) setStStatus(stRes.speedtest_status)
     setTargets(stRes.ping_targets)
     setAgUrl(stRes.settings.adguard_url || '')
     setAgUser(stRes.settings.adguard_user || '')
     setAgThreshold(stRes.settings.alert_failure_threshold || '3')
+    setRtProvider(stRes.settings.router_provider || 'miwifi')
     setRtUrl(stRes.settings.router_url || 'http://192.168.31.1')
+    setRtUser(stRes.settings.router_username || '')
+    setRtWanIface(stRes.settings.router_wan_iface || '')
     setRtCap(stRes.settings.wan_capacity_mbps || '200')
     setStUrl(stRes.settings.speedtest_url || 'http://127.0.0.1:5454')
     setQuotaGb(stRes.settings.daily_device_quota_gb || '15')
@@ -156,10 +192,14 @@ export function EventsSettingsPage({ onEventsChanged }: EventsSettingsPageProps)
     setRtSaveMsg('')
     try {
       const payload: Record<string, string | number> = {
+        router_provider: rtProvider,
         router_url: rtUrl,
+        router_username: rtUser,
+        router_wan_iface: rtWanIface,
         wan_capacity_mbps: Number(rtCap) || 200,
       }
       if (rtPass) payload.router_password = rtPass
+      if (rtCommunity) payload.router_snmp_community = rtCommunity
       const res = await apiFetch<{ settings: SettingsMap; router_status?: RouterStatus }>('/api/settings', {
         method: 'PUT',
         body: JSON.stringify(payload),
@@ -167,6 +207,7 @@ export function EventsSettingsPage({ onEventsChanged }: EventsSettingsPageProps)
       setSettings(res.settings)
       if (res.router_status) setRouterStatus(res.router_status)
       setRtPass('')
+      setRtCommunity('')
       setRtSaveMsg('Saved')
     } finally {
       setRtBusy(false)
@@ -179,13 +220,23 @@ export function EventsSettingsPage({ onEventsChanged }: EventsSettingsPageProps)
     try {
       const res = await apiFetch<{ ok: boolean; message: string }>('/api/settings/router/test', {
         method: 'POST',
-        body: JSON.stringify({ url: rtUrl, password: rtPass }),
+        body: JSON.stringify({
+          provider: rtProvider,
+          url: rtUrl,
+          username: rtUser,
+          password: rtPass,
+          wan_iface: rtWanIface,
+          snmp_community: rtCommunity,
+        }),
       })
       setRtTestRes(res)
     } finally {
       setRtBusy(false)
     }
   }
+
+  const selectedRouterMeta = rtProviders.find((p) => p.id === rtProvider) || rtProviders[0]
+  const showRtField = (field: string) => selectedRouterMeta?.fields?.includes(field) ?? false
 
   const handleAddRule = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -539,23 +590,30 @@ export function EventsSettingsPage({ onEventsChanged }: EventsSettingsPageProps)
       </section>
 
       <section className="rounded-[14px] border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-5">
-        <div className="flex items-center justify-between gap-2 mb-4">
+        <div className="flex items-center justify-between gap-2 mb-3">
           <div>
-            <h2 className="text-[15px] font-medium text-[#ededed]">Xiaomi router (MiWiFi) connection</h2>
+            <h2 className="text-[15px] font-medium text-[#ededed]">Router integration</h2>
             <p className="text-[12px] text-[#85858b] mt-0.5">
-              Enables whole-network live download/upload speed and per-device bandwidth consumption
-              {settings?.router_has_pass ? ' · password saved' : ''}
+              {selectedRouterMeta?.description || 'Optional router connector for WAN speed, Wi-Fi signal, and controls'}
             </p>
           </div>
           {routerStatus && (
             <span
-              className={`inline-flex items-center gap-1.5 text-[12px] capitalize ${
-                routerStatus.state === 'connected' ? 'text-[#4cc38a]' : 'text-[#e5a93c]'
+              className={`inline-flex items-center gap-1.5 text-[12px] capitalize shrink-0 ${
+                routerStatus.state === 'connected'
+                  ? 'text-[#4cc38a]'
+                  : routerStatus.state === 'disabled'
+                    ? 'text-[#85858b]'
+                    : 'text-[#e5a93c]'
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  routerStatus.state === 'connected' ? 'bg-[#4cc38a]' : 'bg-[#e5a93c]'
+                  routerStatus.state === 'connected'
+                    ? 'bg-[#4cc38a]'
+                    : routerStatus.state === 'disabled'
+                      ? 'bg-[#85858b]'
+                      : 'bg-[#e5a93c]'
                 }`}
                 aria-hidden="true"
               />
@@ -564,28 +622,113 @@ export function EventsSettingsPage({ onEventsChanged }: EventsSettingsPageProps)
           )}
         </div>
 
+        {selectedRouterMeta && (
+          <div className="flex flex-wrap gap-1.5 mb-4">
+            {CAP_LABELS.map(([key, label]) => {
+              const supported = selectedRouterMeta.capabilities[key]
+              return (
+                <span
+                  key={key}
+                  className={`rounded-[6px] border px-2 py-0.5 text-[11px] ${
+                    supported
+                      ? 'border-[#4cc38a]/30 bg-[#4cc38a]/10 text-[#9de3c1]'
+                      : 'border-[rgba(237,237,237,0.08)] bg-[#141415] text-[#525257]'
+                  }`}
+                >
+                  {label}
+                </span>
+              )
+            })}
+          </div>
+        )}
+
         <form onSubmit={handleSaveRouter} className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div>
-            <label htmlFor="rt-url" className="block text-[12px] text-[#85858b] mb-1">Router URL</label>
-            <input
-              id="rt-url"
-              value={rtUrl}
-              onChange={(e) => setRtUrl(e.target.value)}
-              placeholder="http://192.168.31.1"
-              className="w-full h-9 rounded-lg border border-[rgba(237,237,237,0.12)] bg-[#141415] px-3 text-[13px] font-mono-data text-[#ededed] focus:border-[#52a8ff] focus:outline-none"
-            />
+            <label htmlFor="rt-provider" className="block text-[12px] text-[#85858b] mb-1">Router type</label>
+            <select
+              id="rt-provider"
+              value={rtProvider}
+              onChange={(e) => {
+                setRtProvider(e.target.value)
+                setRtTestRes(null)
+              }}
+              className="w-full h-9 rounded-lg border border-[rgba(237,237,237,0.12)] bg-[#141415] px-2.5 text-[13px] text-[#ededed] focus:border-[#52a8ff] focus:outline-none"
+            >
+              {rtProviders.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
           </div>
-          <div>
-            <label htmlFor="rt-pass" className="block text-[12px] text-[#85858b] mb-1">Admin password</label>
-            <input
-              id="rt-pass"
-              type="password"
-              value={rtPass}
-              onChange={(e) => setRtPass(e.target.value)}
-              placeholder={settings?.router_has_pass ? 'Keep existing password' : 'Enter router password'}
-              className="w-full h-9 rounded-lg border border-[rgba(237,237,237,0.12)] bg-[#141415] px-3 text-[13px] text-[#ededed] placeholder-[#85858b] focus:border-[#52a8ff] focus:outline-none"
-            />
-          </div>
+
+          {showRtField('url') && (
+            <div>
+              <label htmlFor="rt-url" className="block text-[12px] text-[#85858b] mb-1">
+                {rtProvider === 'snmp' ? 'Router IP / host' : 'Router URL'}
+              </label>
+              <input
+                id="rt-url"
+                value={rtUrl}
+                onChange={(e) => setRtUrl(e.target.value)}
+                placeholder={rtProvider === 'snmp' ? '192.168.1.1' : 'http://192.168.1.1'}
+                className="w-full h-9 rounded-lg border border-[rgba(237,237,237,0.12)] bg-[#141415] px-3 text-[13px] font-mono-data text-[#ededed] focus:border-[#52a8ff] focus:outline-none"
+              />
+            </div>
+          )}
+
+          {showRtField('username') && (
+            <div>
+              <label htmlFor="rt-user" className="block text-[12px] text-[#85858b] mb-1">Username</label>
+              <input
+                id="rt-user"
+                value={rtUser}
+                onChange={(e) => setRtUser(e.target.value)}
+                placeholder={rtProvider === 'openwrt' ? 'root' : 'admin'}
+                className="w-full h-9 rounded-lg border border-[rgba(237,237,237,0.12)] bg-[#141415] px-3 text-[13px] text-[#ededed] placeholder-[#85858b] focus:border-[#52a8ff] focus:outline-none"
+              />
+            </div>
+          )}
+
+          {showRtField('password') && (
+            <div>
+              <label htmlFor="rt-pass" className="block text-[12px] text-[#85858b] mb-1">Admin password</label>
+              <input
+                id="rt-pass"
+                type="password"
+                value={rtPass}
+                onChange={(e) => setRtPass(e.target.value)}
+                placeholder={settings?.router_has_pass ? 'Keep existing password' : 'Enter router password'}
+                className="w-full h-9 rounded-lg border border-[rgba(237,237,237,0.12)] bg-[#141415] px-3 text-[13px] text-[#ededed] placeholder-[#85858b] focus:border-[#52a8ff] focus:outline-none"
+              />
+            </div>
+          )}
+
+          {showRtField('snmp_community') && (
+            <div>
+              <label htmlFor="rt-comm" className="block text-[12px] text-[#85858b] mb-1">SNMPv2c community</label>
+              <input
+                id="rt-comm"
+                type="password"
+                value={rtCommunity}
+                onChange={(e) => setRtCommunity(e.target.value)}
+                placeholder={settings?.router_has_community ? 'Keep saved community' : 'public'}
+                className="w-full h-9 rounded-lg border border-[rgba(237,237,237,0.12)] bg-[#141415] px-3 text-[13px] text-[#ededed] placeholder-[#85858b] focus:border-[#52a8ff] focus:outline-none"
+              />
+            </div>
+          )}
+
+          {showRtField('wan_iface') && (
+            <div>
+              <label htmlFor="rt-iface" className="block text-[12px] text-[#85858b] mb-1">WAN interface (optional)</label>
+              <input
+                id="rt-iface"
+                value={rtWanIface}
+                onChange={(e) => setRtWanIface(e.target.value)}
+                placeholder={rtProvider === 'openwrt' ? 'wan' : rtProvider === 'mikrotik' ? 'ether1 or pppoe-out1' : 'auto'}
+                className="w-full h-9 rounded-lg border border-[rgba(237,237,237,0.12)] bg-[#141415] px-3 text-[13px] text-[#ededed] placeholder-[#85858b] focus:border-[#52a8ff] focus:outline-none"
+              />
+            </div>
+          )}
+
           <div>
             <label htmlFor="rt-cap" className="block text-[12px] text-[#85858b] mb-1">WAN capacity (Mbps)</label>
             <input
@@ -611,8 +754,8 @@ export function EventsSettingsPage({ onEventsChanged }: EventsSettingsPageProps)
             <button
               type="button"
               onClick={handleTestRouter}
-              disabled={rtBusy}
-              className="btn-secondary h-9 rounded-lg px-4 text-[12px] font-medium cursor-pointer"
+              disabled={rtBusy || rtProvider === 'none'}
+              className="btn-secondary h-9 rounded-lg px-4 text-[12px] font-medium cursor-pointer disabled:opacity-40"
             >
               Test connection
             </button>

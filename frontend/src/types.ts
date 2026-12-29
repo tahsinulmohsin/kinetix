@@ -24,8 +24,30 @@ export interface TargetLatest {
   samples_7d?: number
 }
 
+export type RouterProviderId = 'miwifi' | 'openwrt' | 'mikrotik' | 'asuswrt' | 'snmp' | 'none'
+
+export interface RouterCapabilities {
+  wan_speed: boolean
+  per_device_bandwidth: boolean
+  wifi_signal: boolean
+  device_names: boolean
+  device_pause: boolean
+  wan_info: boolean
+}
+
+export interface RouterProviderMeta {
+  id: RouterProviderId
+  name: string
+  description: string
+  capabilities: RouterCapabilities
+  fields: string[]
+}
+
 export interface RouterStatus {
-  state: 'unconfigured' | 'connected' | 'auth_required' | 'unreachable' | 'error'
+  state: 'unconfigured' | 'connected' | 'auth_required' | 'unreachable' | 'disabled' | 'error'
+  provider?: string
+  provider_name?: string
+  capabilities?: RouterCapabilities
   message: string
   url: string
   last_success: number | null
@@ -70,7 +92,7 @@ export interface DeviceBandwidth {
 export interface BandwidthResponse {
   range: string
   ts: number
-  source: 'miwifi' | 'host_interface'
+  source: string
   router_status: RouterStatus
   network: BandwidthNetwork
   series: BandwidthPoint[]
@@ -106,7 +128,7 @@ export interface BandwidthUsageResponse {
   start_ts: number
   end_ts: number
   bucket_sec: number
-  source: 'miwifi' | 'host_interface'
+  source: string
   router_status: RouterStatus
   session_uptime_sec: number
   network: {
@@ -166,7 +188,7 @@ export interface OverviewData {
     issues: number
   }
   bandwidth?: {
-    source: 'miwifi' | 'host_interface'
+    source: string
     router_status: RouterStatus
     down_bps: number
     up_bps: number
@@ -242,6 +264,7 @@ export interface DeviceTimelineHour {
 export interface DeviceControls {
   wan_allowed: boolean
   can_pause: boolean
+  pause_supported?: boolean
   protected: boolean
   blocked_services: string[]
   adguard_connected: boolean
@@ -410,9 +433,14 @@ export interface SettingsMap {
   adguard_user: string
   adguard_pass: string
   adguard_has_pass?: boolean
+  router_provider?: string
   router_url: string
+  router_username?: string
   router_password: string
   router_has_pass?: boolean
+  router_wan_iface?: string
+  router_snmp_community?: string
+  router_has_community?: boolean
   wan_capacity_mbps: string
   speedtest_url?: string
   speedtest_token?: string

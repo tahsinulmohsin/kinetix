@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.1.0 — 2026-12-30
+
+### Added
+- **Multi-router provider architecture:** Refactored router polling into a pluggable provider package (`backend/app/workers/routers/`) supporting **Xiaomi MiWiFi**, **OpenWrt** (`/ubus` JSON-RPC), **MikroTik RouterOS v7+** (REST API), **AsusWRT / Merlin** (`appGet.cgi`), **SNMP v2c** (pure-Python async UDP client for pfSense, OPNsense, Ubiquiti, TP-Link, Linux gateways, and SNMP-capable routers), and **None** (server network interface mode).
+- **Dynamic router settings UI:** Added a router type selector, capability pills, provider-specific credential/interface fields, and live connection testing under **Events and settings**.
+- **Counter-rate fallback and capability gating:** Providers without instant speed fields compute bytes/sec from cumulative RX/TX counters; internet pause controls disable cleanly on providers without pause support.
+
+### Changed
+- Clarified documentation and UI copy to show Kinetix works with any router out of the box (LAN discovery, AdGuard Home activity/blocking, latency probes, host vitals, Docker logs, Speedtest Tracker, and backup/restore require no router API).
+- Kept `router_provider` defaulted to `miwifi` so existing Xiaomi setups continue working with zero reconfiguration.
+- Masked `router_snmp_community` alongside `router_password` and excluded both from JSON backup exports.
+
 ## v1.0.0 — 2026-12-30
 
 Initial public release of Kinetix, a self-hosted homelab network monitor built with FastAPI, SQLite (WAL), React, Vite, and Tailwind CSS inside a single Docker container (~55 MiB RAM).

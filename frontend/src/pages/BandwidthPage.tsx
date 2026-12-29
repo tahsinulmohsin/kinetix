@@ -148,7 +148,8 @@ export function BandwidthPage({ livePaused, liveDevices, onNavigate }: Bandwidth
   }
 
   const net = data?.network
-  const isRouter = data?.source === 'miwifi'
+  const isRouter = Boolean(data?.source && data.source !== 'host_interface')
+  const providerName = data?.router_status?.provider_name || 'router'
 
   return (
     <div className="space-y-6">
@@ -246,7 +247,7 @@ export function BandwidthPage({ livePaused, liveDevices, onNavigate }: Bandwidth
               {data.label}: {formatDateTime(data.start_ts)} to {formatDateTime(data.end_ts)}
             </span>
             <span>
-              {isRouter ? 'Source: Xiaomi router (WAN + per-device)' : 'Source: Server interface only (enp1s0)'}
+              {isRouter ? `Source: ${providerName}` : 'Source: Server interface only'}
             </span>
           </div>
         )}
@@ -256,7 +257,7 @@ export function BandwidthPage({ livePaused, liveDevices, onNavigate }: Bandwidth
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-[#e5a93c]/30 bg-[#e5a93c]/8 px-4 py-3 text-[12px]">
           <div className="flex items-center gap-2 text-[#ededed]">
             <WarningCircle size={15} className="text-[#e5a93c] shrink-0" aria-hidden="true" />
-            <span>Connect your Xiaomi router in Events and settings for whole-network and per-device history</span>
+            <span>Configure a router integration (Xiaomi, OpenWrt, MikroTik, AsusWRT, or SNMP) in Events and settings for whole-network history</span>
           </div>
           <button
             type="button"

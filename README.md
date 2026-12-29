@@ -5,14 +5,27 @@
 <h1 align="center">Kinetix</h1>
 
 <p align="center">
-  Self-hosted homelab network monitor for LAN bandwidth, AdGuard Home DNS activity, Xiaomi MiWiFi router controls, host vitals, and read-only Docker container monitoring.
+  Self-hosted homelab network monitor that works with any router, with optional integrations for Xiaomi MiWiFi, OpenWrt, MikroTik RouterOS, AsusWRT / Merlin, and SNMP v2c gateways.
 </p>
 
-Kinetix runs in a single Docker container (~55 MiB RAM on x86_64) with FastAPI, SQLite in WAL mode, and a static React + Vite + Tailwind CSS frontend. It keeps alerts strictly in-app and restricts access to LAN and VPN clients.
+Kinetix runs in a single Docker container (~55 MiB RAM on x86_64) with FastAPI, SQLite in WAL mode, and a static React + Vite + Tailwind CSS frontend. LAN discovery, AdGuard Home DNS activity and blocking, latency probes, Speedtest Tracker, host vitals, Docker log inspection, and backups work with any router out of the box.
+
+## Router Compatibility
+
+| Provider | ID | WAN Speed | Per-Device Usage | Wi-Fi Signal | Device Names | Internet Pause | WAN Info |
+| --- | --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Xiaomi MiWiFi | `miwifi` | Yes | Yes | Yes | Yes | Yes | Yes |
+| OpenWrt (`/ubus`) | `openwrt` | Yes | — | Yes | Yes | — | Yes |
+| MikroTik RouterOS v7+ | `mikrotik` | Yes | — | Yes | Yes | Yes | Yes |
+| AsusWRT / Merlin | `asuswrt` | Yes | — | Yes | Yes | — | Yes |
+| SNMP v2c (pfSense, OPNsense, Ubiquiti, TP-Link, etc.) | `snmp` | Yes | — | — | — | — | Yes |
+| None (server interface only) | `none` | Fallback | — | — | — | — | Public IP |
+
+Select and test your router under **Events and settings → Router integration**. Without a router integration, Kinetix falls back to the server network interface (`/proc/net/dev`) and public IP lookup (`ipinfo.io`).
 
 ## Features
 
-- **Live speed and bandwidth history:** Real-time whole-network and per-device download/upload speeds over WebSocket from Xiaomi MiWiFi routers, plus 90-day hourly rollups across session, 1h, 3h, 6h, 12h, 1d, 1w, 1m, and custom date slabs with CSV export.
+- **Live speed and bandwidth history:** Real-time whole-network download/upload speeds over WebSocket from any supported router provider (plus per-device bandwidth on Xiaomi MiWiFi), with 90-day hourly rollups across session, 1h, 3h, 6h, 12h, 1d, 1w, 1m, and custom date slabs with CSV export.
 - **ISP session and Speedtest Tracker:** Shows current ISP, ASN, public/WAN IP, CGNAT status, and PPPoE uptime. Pulls measurements from a local Speedtest Tracker instance to compare delivered speeds against your package baseline.
 - **Active services (AdGuard Home):** Streams `/control/querylog` and `/control/stats`, maps domains to service labels, shows exact accessed hostnames per device, and offers one-click global Allow / Block buttons without modifying client-scoped `$client=` rules.
 - **Device inventory and controls:** Periodic ARP/ping discovery with vendor lookup, router hostname sync, Ethernet / 2.4 GHz / 5 GHz band and signal %, one-click internet pause/resume, per-device AdGuard service blocking, DNS bypass detection, 24-hour device activity strips, 5-packet ping, reverse DNS, and Wake-on-LAN.
@@ -77,7 +90,12 @@ Update `labels.icon` and `x-casaos.icon` in `docker-compose.yml` if your server 
 | `GATEWAY_IP` | `192.168.31.1` | Default router/gateway IP |
 | `ADGUARD_URL` | `http://127.0.0.1:8080` | AdGuard Home web UI base URL |
 | `ADGUARD_USER` / `ADGUARD_PASS` | `""` | AdGuard Home credentials (also editable in Settings) |
-| `ROUTER_URL` / `ROUTER_PASSWORD` | `http://192.168.31.1` / `""` | Xiaomi MiWiFi router URL and admin password |
+| `ROUTER_PROVIDER` | `miwifi` | Router provider (`miwifi`, `openwrt`, `mikrotik`, `asuswrt`, `snmp`, or `none`) |
+| `ROUTER_URL` | `http://192.168.31.1` | Router URL or SNMP host/IP |
+| `ROUTER_USERNAME` | `""` | Router username (used by OpenWrt, MikroTik, AsusWRT) |
+| `ROUTER_PASSWORD` | `""` | Router admin password (also editable in Settings) |
+| `ROUTER_WAN_IFACE` | `""` | Optional WAN interface name or SNMP interface index |
+| `ROUTER_SNMP_COMMUNITY` | `public` | SNMPv2c read community string (excluded from backup exports) |
 | `WAN_CAPACITY_MBPS` | `200` | ISP plan baseline for charts and Speedtest comparisons |
 | `METRICS_RETENTION_DAYS` | `7` | Raw telemetry retention (hourly bandwidth rollups kept 90 days) |
 
