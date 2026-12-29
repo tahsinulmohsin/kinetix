@@ -1,0 +1,19 @@
+# Dependencies & builds
+node_modules/
+frontend/dist/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets & runtime state
+.env
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db

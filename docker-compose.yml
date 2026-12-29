@@ -1,0 +1,47 @@
+name: homelab-netmon
+
+services:
+  homelab-netmon:
+    build: .
+    image: homelab-netmon:latest
+    container_name: homelab-netmon
+    restart: unless-stopped
+    # Host network lets arp-scan, ICMP, and Wake-on-LAN broadcasts reach the real LAN
+    # without colliding with CasaOS/NPM (80/443) or AdGuard (53/8080).
+    network_mode: host
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+    labels:
+      icon: http://192.168.31.10:8090/kinetix-icon.png
+    mem_limit: 300m
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:${APP_PORT:-8090}/api/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: homelab-netmon
+  author: self
+  category: Network
+  description:
+    en_us: "Kinetix — self-hosted homelab network monitor with live bandwidth, AdGuard activity, device inventory, and latency telemetry."
+  hostname: ""
+  icon: http://192.168.31.10:8090/kinetix-icon.png
+  index: /
+  is_uncontrolled: false
+  port_map: "8090"
+  scheme: http
+  title:
+    custom: Kinetix
+    en_us: Kinetix
