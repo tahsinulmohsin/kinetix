@@ -14,6 +14,7 @@ from ..auth import get_current_user
 from ..config import settings
 from ..db import get_db, get_setting
 from ..workers.adguard import (
+    clear_adguard_dns_cache,
     get_adguard_client_policy,
     is_protected_homelab_ip,
     set_adguard_client_blocked_services,
@@ -407,20 +408,22 @@ async def device_set_blocked_services(
     _: dict = Depends(get_current_user),
 ):
     db = await get_db()
-    async with db.execute("SELECT ip, custom_name, hostname FROM devices WHERE id = ?", (device_id,)) as cur:
+    async with db.execute("SELECT ip, mac, custom_name, hostname FROM devices WHERE id = ?", (device_id,)) as cur:
         row = await cur.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Device not found")
     ip = (row["ip"] or "").strip()
+    mac = (row["mac"] or "").strip()
     if not ip:
         raise HTTPException(status_code=400, detail="Device IP is required")
     extra_csv = await get_setting(db, "homelab_exempt_ips", "")
     if is_protected_homelab_ip(ip, extra_csv):
         raise HTTPException(status_code=400, detail="Cannot block services on the homelab server, Docker network, or gateway.")
     label = row["custom_name"] or row["hostname"] or ip
-    res = await set_adguard_client_blocked_services(ip, label, body.services)
+    res = await set_adguard_client_blocked_services(ip, label, body.services, mac=mac)
     if not res.get("ok"):
         raise HTTPException(status_code=502, detail=res.get("message") or "AdGuard update failed")
+    await clear_adguard_dns_cache()
     await alert_manager.emit_event(
         db,
         severity="info",

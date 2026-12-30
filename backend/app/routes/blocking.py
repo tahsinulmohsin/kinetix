@@ -14,10 +14,13 @@ from ..db import get_all_settings, get_db, get_setting, set_setting
 from ..workers.adguard import (
     BLOCK_CATEGORIES,
     apply_adguard_scoped_domain_rule,
+    clear_adguard_dns_cache,
     ensure_homelab_exemption,
     get_adguard_client_policy,
     get_adguard_global_blocking,
     get_adguard_services_catalog,
+    get_blocking_diagnostics,
+    get_device_ipv6_addrs,
     get_homelab_exemption_status,
     is_protected_homelab_ip,
     normalize_block_domain,
@@ -294,6 +297,7 @@ async def blocking_overview(_: dict = Depends(get_current_user)):
 
     block_page = await _read_block_page_config(db)
     homelab_exemption = await get_homelab_exemption_status()
+    diagnostics = await get_blocking_diagnostics()
     return {
         "global": global_policy,
         "categories": categories,
@@ -301,6 +305,7 @@ async def blocking_overview(_: dict = Depends(get_current_user)):
         "blocked_websites": websites,
         "block_page": block_page,
         "homelab_exemption": homelab_exemption,
+        "diagnostics": diagnostics,
     }
 
 
@@ -354,6 +359,7 @@ async def update_global_blocking(body: GlobalBlockingBody, _: dict = Depends(get
         changes.append(f"{len(res['blocked_services'])} global services blocked")
 
     if changes:
+        await clear_adguard_dns_cache()
         await alert_manager.emit_event(
             db,
             severity="info",
@@ -391,11 +397,12 @@ async def get_device_blocking(device_id: int, _: dict = Depends(get_current_user
 @router.put("/api/blocking/device/{device_id}")
 async def update_device_blocking(device_id: int, body: DeviceBlockingBody, _: dict = Depends(get_current_user)):
     db = await get_db()
-    async with db.execute("SELECT id, ip, custom_name, hostname FROM devices WHERE id = ?", (device_id,)) as cur:
+    async with db.execute("SELECT id, ip, mac, custom_name, hostname FROM devices WHERE id = ?", (device_id,)) as cur:
         row = await cur.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Device not found")
     ip = str(row["ip"] or "").strip()
+    mac = str(row["mac"] or "").strip()
     extra_csv = await get_setting(db, "homelab_exempt_ips", "")
     if is_protected_homelab_ip(ip, extra_csv):
         raise HTTPException(
@@ -409,9 +416,11 @@ async def update_device_blocking(device_id: int, body: DeviceBlockingBody, _: di
         parental_enabled=body.parental_enabled,
         safe_search_enabled=body.safe_search_enabled,
         blocked_services=body.blocked_services,
+        mac=mac,
     )
     if not res.get("ok"):
         raise HTTPException(status_code=502, detail=res.get("message") or "Device policy update failed")
+    await clear_adguard_dns_cache()
     await alert_manager.emit_event(
         db,
         severity="info",
@@ -433,13 +442,14 @@ async def add_blocked_website(body: BlockedWebsiteCreateBody, _: dict = Depends(
     db = await get_db()
     device_ip = ""
     device_name = ""
+    device_ips: list[str] = []
     if body.scope == "global":
         if await get_setting(db, "homelab_exempt_enabled", "1") != "0":
             await ensure_homelab_exemption()
     elif body.scope == "device":
         if not body.device_id:
             raise HTTPException(status_code=400, detail="Select a device for per-device blocking")
-        async with db.execute("SELECT ip, custom_name, hostname FROM devices WHERE id = ?", (body.device_id,)) as cur:
+        async with db.execute("SELECT ip, mac, custom_name, hostname FROM devices WHERE id = ?", (body.device_id,)) as cur:
             row = await cur.fetchone()
         if not row or not row["ip"]:
             raise HTTPException(status_code=404, detail="Device not found")
@@ -451,10 +461,19 @@ async def add_blocked_website(body: BlockedWebsiteCreateBody, _: dict = Depends(
                 detail="Cannot block websites on the homelab server, Docker network, or gateway.",
             )
         device_name = str(row["custom_name"] or row["hostname"] or device_ip)
+        ipv6s = await get_device_ipv6_addrs(str(row["mac"] or ""))
+        device_ips = [device_ip, *ipv6s]
 
-    res = await apply_adguard_scoped_domain_rule(domain, body.scope, device_ip=device_ip, block=True)
+    res = await apply_adguard_scoped_domain_rule(
+        domain,
+        body.scope,
+        device_ip=device_ip,
+        block=True,
+        device_ips=device_ips,
+    )
     if not res.get("ok"):
         raise HTTPException(status_code=502, detail=res.get("message") or "Failed to apply AdGuard rule")
+    await clear_adguard_dns_cache()
 
     now = int(time.time())
     reason = body.reason.strip()[:120]
@@ -496,15 +515,26 @@ async def remove_blocked_website(rule_id: int, _: dict = Depends(get_current_use
     if not row:
         raise HTTPException(status_code=404, detail="Blocked website entry not found")
 
+    device_ips: list[str] = []
+    if row["scope"] == "device" and row["device_ip"]:
+        dev_ip = str(row["device_ip"]).strip()
+        device_ips = [dev_ip]
+        async with db.execute("SELECT mac FROM devices WHERE ip = ? LIMIT 1", (dev_ip,)) as cur:
+            drow = await cur.fetchone()
+        if drow and drow["mac"]:
+            device_ips.extend(await get_device_ipv6_addrs(str(drow["mac"])))
+
     res = await apply_adguard_scoped_domain_rule(
         row["domain"],
         row["scope"],
         device_ip=row["device_ip"],
         block=False,
+        device_ips=device_ips,
     )
     if not res.get("ok"):
         raise HTTPException(status_code=502, detail=res.get("message") or "Failed to remove AdGuard rule")
 
+    await clear_adguard_dns_cache()
     await db.execute("DELETE FROM blocked_websites WHERE id = ?", (rule_id,))
     await db.commit()
     return {"ok": True}

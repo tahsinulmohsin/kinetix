@@ -390,6 +390,41 @@ export function ContentBlockingPage({
         </div>
       )}
 
+      {/* Network-Wide IPv6 DNS Bypass Diagnostics Banner */}
+      {data?.global.adguard_connected && data.diagnostics && (!data.diagnostics.adguard_protection_enabled || !data.diagnostics.adguard_filtering_enabled) && (
+        <div className="rounded-[14px] border border-[#e5484d]/40 bg-[#e5484d]/10 px-4 py-3.5 text-[13px] flex items-start gap-2.5">
+          <WarningCircle size={16} className="shrink-0 mt-0.5 text-[#e5484d]" aria-hidden="true" />
+          <div className="space-y-1">
+            <div className="font-medium text-[#ededed]">AdGuard Home DNS protection or filtering is paused</div>
+            <p className="text-[12px] text-[#a1a1a6] leading-relaxed">
+              Enable protection and DNS filtering in AdGuard Home so blocking rules take effect.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {data?.global.adguard_connected && data.diagnostics?.ipv6_dns_bypass && (
+        <div className="rounded-[14px] border border-[#e5484d]/40 bg-[#e5484d]/10 px-4 py-3.5 text-[13px] flex items-start gap-2.5">
+          <WarningCircle size={16} className="shrink-0 mt-0.5 text-[#e5484d]" aria-hidden="true" />
+          <div className="space-y-1.5">
+            <div className="font-medium text-[#ededed]">
+              Router IPv6 DNS is bypassing AdGuard Home across your network
+            </div>
+            <p className="text-[12px] text-[#a1a1a6] leading-relaxed">
+              Your router is advertising{' '}
+              <span className="text-[#ededed] tabular-nums">{data.diagnostics.ipv6_nameservers.join(', ')}</span>{' '}
+              as the primary DNS server ahead of AdGuard Home{' '}
+              <span className="text-[#ededed] tabular-nums">({data.diagnostics.host_lan_ip})</span>, so LAN devices send queries to the router upstream ISP DNS instead of AdGuard Home.
+            </p>
+            <p className="text-[12px] text-[#ededed]/85 leading-relaxed">
+              {data.diagnostics.adguard_bridge_mode
+                ? `To keep IPv6 enabled on your router while fixing blocking on every device: switch AdGuard Home to host networking on web port 8080 with a static ULA IPv6 address on ${data.diagnostics.host_lan_ip} (so Docker does not rewrite IPv6 clients to 172.21.0.1), then set the router custom IPv6 DNS server at ${data.diagnostics.router_url} to that single IPv6 address.`
+                : `To keep IPv6 enabled on your router while fixing blocking on every device: set the router custom IPv6 DNS server at ${data.diagnostics.router_url} to your server IPv6 address so queries go directly to AdGuard Home.`}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Homelab & Docker Exemption Card */}
       {data?.global.adguard_connected && homelab && (
         <div
@@ -494,7 +529,7 @@ export function ContentBlockingPage({
                 )}
                 Content blocking will not apply until their DNS queries reach AdGuard Home. On iPhone or iPad, turn off
                 <span className="text-[#ededed]"> Limit IP Address Tracking</span> in Wi-Fi settings, set Manual DNS to{' '}
-                <span className="text-[#ededed] tabular-nums">{data.block_page.ip || '192.168.31.10'}</span> (or disable IPv6 DNS on the router),
+                <span className="text-[#ededed] tabular-nums">{data.block_page.ip || '192.168.31.10'}</span> (or point the router custom IPv6 DNS to AdGuard Home),
                 and ensure no VPN or Secure DNS profile is active.
               </p>
             </div>

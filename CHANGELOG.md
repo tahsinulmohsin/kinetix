@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.2.3 — 2026-12-31
+
+### Fixed
+- **NSFW blocklist reload:** Calling `set_adguard_nsfw_blocklist(True)` now triggers `POST /control/filtering/refresh` so re-enabling HaGeZi NSFW loads its ~310k rules immediately instead of remaining at `0` rules until the next scheduled refresh.
+- **Stale DNS cache:** Global, per-device, and custom-website blocking updates now call `POST /control/cache_clear` on AdGuard Home so policy changes apply immediately.
+- **Dual-stack per-device rules:** Per-device AdGuard client policies, blocked services, and custom `$client=` website rules now include each device's IPv6 addresses from `ip -6 neigh show` alongside its IPv4 address.
+
+### Added
+- **IPv6-preserving diagnostics banner:** Content blocking checks `/etc/resolv.conf`, AdGuard `dns_addresses`, and recent querylog clients to flag router IPv6 DNS bypass and Docker bridge NAT mode, and documents the IPv6-preserving fix (keeping IPv6 enabled on the router). Also warns if AdGuard Home protection or filtering is paused.
+
 ## v1.2.2 — 2026-12-31
 
 ### Changed

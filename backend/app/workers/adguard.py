@@ -453,11 +453,86 @@ async def get_adguard_client_blocked_services(ip: str) -> dict[str, Any]:
         return {"exists": False, "name": "", "blocked_services": [], "use_global_blocked_services": True, "adguard_connected": False}
 
 
-async def set_adguard_client_blocked_services(ip: str, display_name: str, services: list[str]) -> dict[str, Any]:
+async def get_device_ipv6_addrs(mac: str) -> list[str]:
+    clean_mac = (mac or "").strip().lower()
+    if not clean_mac:
+        return []
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ip", "-6", "neigh", "show",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=3.0)
+    except Exception:
+        return []
+    found: list[str] = []
+    for line in stdout.decode("utf-8", errors="ignore").splitlines():
+        parts = line.split()
+        if not parts or "FAILED" in parts:
+            continue
+        if "lladdr" not in parts:
+            continue
+        try:
+            ll_idx = parts.index("lladdr")
+            ll_mac = parts[ll_idx + 1].strip().lower()
+        except (ValueError, IndexError):
+            continue
+        if ll_mac != clean_mac:
+            continue
+        addr_s = parts[0].split("%", 1)[0].strip()
+        try:
+            addr = ipaddress.ip_address(addr_s)
+        except ValueError:
+            continue
+        if addr.version == 6 and not addr.is_loopback and addr_s not in found:
+            found.append(addr_s)
+    return found
+
+
+async def clear_adguard_dns_cache() -> bool:
+    db = await get_db()
+    url, auth = await _get_adguard_cfg(db)
+    if not url:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            r = await client.post(f"{url}/control/cache_clear", auth=auth)
+            return r.status_code == 200
+    except Exception:
+        return False
+
+
+def _merge_client_ids(existing_ids: list[str], primary_ip: str, ipv6_addrs: list[str]) -> list[str]:
+    merged: list[str] = []
+    for x in [*existing_ids, primary_ip, *ipv6_addrs]:
+        sx = str(x).strip()
+        if sx and sx not in merged:
+            merged.append(sx)
+    return merged
+
+
+def _find_client_by_ips(clients: list[dict[str, Any]], target_ips: list[str]) -> Optional[dict[str, Any]]:
+    targets = {t.strip().lower() for t in target_ips if t.strip()}
+    for c in clients:
+        ids = {str(x).strip().lower() for x in (c.get("ids") or [])}
+        if ids & targets:
+            return c
+    return None
+
+
+async def set_adguard_client_blocked_services(
+    ip: str,
+    display_name: str,
+    services: list[str],
+    mac: str = "",
+) -> dict[str, Any]:
     clean_ip = (ip or "").strip()
     if not clean_ip:
         return {"ok": False, "message": "Device IP is required"}
     clean_svcs = sorted({str(s).strip().lower() for s in services if str(s).strip()})
+    ipv6_addrs = await get_device_ipv6_addrs(mac) if mac else []
+    target_ips = [clean_ip, *ipv6_addrs]
 
     db = await get_db()
     url, auth = await _get_adguard_cfg(db)
@@ -470,10 +545,11 @@ async def set_adguard_client_blocked_services(ip: str, display_name: str, servic
             if r.status_code != 200:
                 return {"ok": False, "message": f"AdGuard clients HTTP {r.status_code}"}
             clients = r.json().get("clients") or []
-            existing = next((c for c in clients if clean_ip in [str(x) for x in (c.get("ids") or [])]), None)
+            existing = _find_client_by_ips(clients, target_ips)
 
             if existing is not None:
                 updated_data = dict(existing)
+                updated_data["ids"] = _merge_client_ids(list(existing.get("ids") or []), clean_ip, ipv6_addrs)
                 updated_data["blocked_services"] = clean_svcs
                 updated_data["use_global_blocked_services"] = len(clean_svcs) == 0
                 ur = await client.post(
@@ -487,7 +563,7 @@ async def set_adguard_client_blocked_services(ip: str, display_name: str, servic
                 safe_name = f"{display_name.strip() or clean_ip} ({clean_ip})"
                 payload = {
                     "name": safe_name,
-                    "ids": [clean_ip],
+                    "ids": _merge_client_ids([], clean_ip, ipv6_addrs),
                     "use_global_settings": True,
                     "filtering_enabled": True,
                     "parental_enabled": False,
@@ -687,7 +763,7 @@ async def set_adguard_nsfw_blocklist(enabled: bool) -> dict[str, Any]:
     if not url:
         return {"ok": False, "message": "AdGuard Home URL is not configured"}
     try:
-        async with httpx.AsyncClient(timeout=12.0) as client:
+        async with httpx.AsyncClient(timeout=30.0) as client:
             r = await client.get(f"{url}/control/filtering/status", auth=auth)
             if r.status_code != 200:
                 return {"ok": False, "message": f"AdGuard filtering status HTTP {r.status_code}"}
@@ -725,6 +801,15 @@ async def set_adguard_nsfw_blocklist(enabled: bool) -> dict[str, Any]:
                 )
                 if sr.status_code != 200:
                     return {"ok": False, "message": f"AdGuard set_url HTTP {sr.status_code}"}
+            if enabled:
+                try:
+                    await client.post(
+                        f"{url}/control/filtering/refresh",
+                        json={"whitelist": False},
+                        auth=auth,
+                    )
+                except Exception as ref_exc:
+                    logger.warning("AdGuard filtering refresh failed: %s", ref_exc)
             return {"ok": True, "enabled": enabled}
     except Exception as exc:
         return {"ok": False, "message": f"AdGuard request failed: {exc.__class__.__name__}"}
@@ -845,10 +930,13 @@ async def set_adguard_client_policy(
     parental_enabled: Optional[bool] = None,
     safe_search_enabled: Optional[bool] = None,
     blocked_services: Optional[list[str]] = None,
+    mac: str = "",
 ) -> dict[str, Any]:
     clean_ip = (ip or "").strip()
     if not clean_ip:
         return {"ok": False, "message": "Device IP is required"}
+    ipv6_addrs = await get_device_ipv6_addrs(mac) if mac else []
+    target_ips = [clean_ip, *ipv6_addrs]
     db = await get_db()
     url, auth = await _get_adguard_cfg(db)
     if not url:
@@ -859,7 +947,7 @@ async def set_adguard_client_policy(
             if r.status_code != 200:
                 return {"ok": False, "message": f"AdGuard clients HTTP {r.status_code}"}
             clients = r.json().get("clients") or []
-            existing = next((c for c in clients if clean_ip in [str(x) for x in (c.get("ids") or [])]), None)
+            existing = _find_client_by_ips(clients, target_ips)
 
             default_ss = {
                 "enabled": False, "bing": True, "duckduckgo": True, "ecosia": True,
@@ -868,6 +956,7 @@ async def set_adguard_client_policy(
 
             if existing is not None:
                 data = dict(existing)
+                data["ids"] = _merge_client_ids(list(existing.get("ids") or []), clean_ip, ipv6_addrs)
                 ss = dict(data.get("safe_search") or default_ss)
                 if parental_enabled is not None:
                     data["parental_enabled"] = bool(parental_enabled)
@@ -904,7 +993,7 @@ async def set_adguard_client_policy(
                 use_global = parental_enabled is None and safe_search_enabled is None
                 out_data = {
                     "name": f"{display_name.strip() or clean_ip} ({clean_ip})",
-                    "ids": [clean_ip],
+                    "ids": _merge_client_ids([], clean_ip, ipv6_addrs),
                     "use_global_settings": use_global,
                     "filtering_enabled": True,
                     "parental_enabled": bool(parental_enabled) if parental_enabled is not None else False,
@@ -930,11 +1019,23 @@ async def set_adguard_client_policy(
         return {"ok": False, "message": f"AdGuard request failed: {exc.__class__.__name__}"}
 
 
+def _rule_targets_device(line: str, domain: str, device_ip: str) -> bool:
+    s = line.strip()
+    if not (s.startswith(f"||{domain}^") or s.startswith(f"@@||{domain}^")):
+        return False
+    m = re.search(r"\$client='([^']+)'", s)
+    if not m:
+        return False
+    members = {p.strip() for p in m.group(1).split("|") if p.strip()}
+    return device_ip in members
+
+
 async def apply_adguard_scoped_domain_rule(
     domain: str,
     scope: str,
     device_ip: str = "",
     block: bool = True,
+    device_ips: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     clean = normalize_block_domain(domain)
     if not clean:
@@ -949,6 +1050,7 @@ async def apply_adguard_scoped_domain_rule(
     if not url:
         return {"ok": False, "message": "AdGuard Home URL is not configured"}
 
+    ip_s = device_ip.strip()
     if scope == "global":
         target_rule = f"||{clean}^$important"
         remove_set = {
@@ -958,14 +1060,14 @@ async def apply_adguard_scoped_domain_rule(
             f"@@||{clean}^$important",
         }
     else:
-        ip_s = device_ip.strip()
-        target_rule = f"||{clean}^$client='{ip_s}',important"
-        remove_set = {
-            f"||{clean}^$client='{ip_s}'",
-            f"||{clean}^$client='{ip_s}',important",
-            f"@@||{clean}^$client='{ip_s}'",
-            f"@@||{clean}^$client='{ip_s}',important",
-        }
+        all_ips: list[str] = []
+        for cand in [ip_s, *(device_ips or [])]:
+            c = cand.strip()
+            if c and c not in all_ips:
+                all_ips.append(c)
+        client_expr = "|".join(all_ips)
+        target_rule = f"||{clean}^$client='{client_expr}',important"
+        remove_set = set()
 
     try:
         async with httpx.AsyncClient(timeout=6.0) as client:
@@ -974,7 +1076,10 @@ async def apply_adguard_scoped_domain_rule(
                 return {"ok": False, "message": f"AdGuard filtering status HTTP {r.status_code}"}
             rules: list[str] = list(r.json().get("user_rules") or [])
             # Preserve all comments and unrelated $client= rules
-            filtered = [line for line in rules if line.strip() not in remove_set]
+            if scope == "global":
+                filtered = [line for line in rules if line.strip() not in remove_set]
+            else:
+                filtered = [line for line in rules if not _rule_targets_device(line, clean, ip_s)]
             if block:
                 filtered.append(target_rule)
             sr = await client.post(
@@ -987,6 +1092,87 @@ async def apply_adguard_scoped_domain_rule(
             return {"ok": True, "domain": clean, "rule": target_rule if block else ""}
     except Exception as exc:
         return {"ok": False, "message": f"AdGuard request failed: {exc.__class__.__name__}"}
+
+
+async def get_blocking_diagnostics() -> dict[str, Any]:
+    db = await get_db()
+    url, auth = await _get_adguard_cfg(db)
+    host_ip = detect_host_lan_ip()
+    router_url = await get_setting(db, "router_url", "") or f"http://{settings.gateway_ip}"
+
+    ipv6_nameservers: list[str] = []
+    try:
+        with open("/etc/resolv.conf", "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                s = line.strip()
+                if not s.startswith("nameserver"):
+                    continue
+                parts = s.split()
+                if len(parts) < 2:
+                    continue
+                ns = parts[1].split("%", 1)[0].strip()
+                try:
+                    addr = ipaddress.ip_address(ns)
+                except ValueError:
+                    continue
+                if addr.version == 6 and not addr.is_loopback and ns not in ipv6_nameservers:
+                    ipv6_nameservers.append(ns)
+    except Exception:
+        pass
+
+    protection_enabled = True
+    filtering_enabled = True
+    adguard_bridge_mode = False
+    ipv6_queries_seen = False
+
+    if url:
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r_st, r_flt, r_ql = await asyncio.gather(
+                    client.get(f"{url}/control/status", auth=auth),
+                    client.get(f"{url}/control/filtering/status", auth=auth),
+                    client.get(f"{url}/control/querylog", params={"limit": 200}, auth=auth),
+                )
+                if r_st.status_code == 200:
+                    st = r_st.json()
+                    protection_enabled = bool(st.get("protection_enabled", True))
+                    dns_addrs = [str(a).strip() for a in (st.get("dns_addresses") or []) if str(a).strip()]
+                    if dns_addrs:
+                        docker_net = ipaddress.ip_network(DOCKER_CIDR)
+                        has_lan_ip = any(a == host_ip for a in dns_addrs)
+                        only_private_bridge = True
+                        for a in dns_addrs:
+                            if a in ("127.0.0.1", "::1"):
+                                continue
+                            try:
+                                ad = ipaddress.ip_address(a)
+                                if ad.version == 4 and ad in docker_net:
+                                    continue
+                            except ValueError:
+                                pass
+                            only_private_bridge = False
+                            break
+                        adguard_bridge_mode = (not has_lan_ip) and only_private_bridge
+                if r_flt.status_code == 200:
+                    filtering_enabled = bool(r_flt.json().get("enabled", True))
+                if r_ql.status_code == 200:
+                    for item in r_ql.json().get("data") or []:
+                        cip = str(item.get("client") or "").strip()
+                        if ":" in cip and cip != "::1":
+                            ipv6_queries_seen = True
+                            break
+        except Exception:
+            pass
+
+    return {
+        "ipv6_dns_bypass": bool(ipv6_nameservers and not ipv6_queries_seen),
+        "ipv6_nameservers": ipv6_nameservers,
+        "adguard_bridge_mode": bool(adguard_bridge_mode),
+        "adguard_protection_enabled": bool(protection_enabled),
+        "adguard_filtering_enabled": bool(filtering_enabled),
+        "router_url": router_url,
+        "host_lan_ip": host_ip,
+    }
 
 
 DOCKER_CIDR = "172.16.0.0/12"

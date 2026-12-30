@@ -340,6 +340,16 @@ export interface HomelabExemptionStatus {
   custom_ips: string
 }
 
+export interface BlockingDiagnostics {
+  ipv6_dns_bypass: boolean
+  ipv6_nameservers: string[]
+  adguard_bridge_mode: boolean
+  adguard_protection_enabled: boolean
+  adguard_filtering_enabled: boolean
+  router_url: string
+  host_lan_ip: string
+}
+
 export interface BlockingOverviewResponse {
   global: GlobalBlockingPolicy
   categories: BlockCategory[]
@@ -347,6 +357,7 @@ export interface BlockingOverviewResponse {
   blocked_websites: BlockedWebsiteItem[]
   block_page: BlockPageConfig
   homelab_exemption: HomelabExemptionStatus
+  diagnostics?: BlockingDiagnostics
 }
 
 export interface TelemetryTarget {
