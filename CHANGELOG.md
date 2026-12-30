@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.2.1 — 2026-12-31
+
+### Fixed
+- **Homelab and Docker DNS exemption:** Automatically enforces `use_global_settings: false`, `filtering_enabled: false`, `parental_enabled: false`, `safebrowsing_enabled: false`, `safe_search.enabled: false`, `use_global_blocked_services: false`, and `blocked_services: []` on AdGuard Home's persistent `Homelab` client across `127.0.0.1`, `::1`, the detected host LAN IP, `172.21.0.1`, and `172.16.0.0/12` (with bridge-gateway fallback if CIDR syntax is rejected). Runs on startup and before global blocking changes so Docker containers (such as WordPress using Facebook Pixel/Conversions API and Google Analytics/Tag Manager) are exempt from global blocklists, custom rules, and service blocks while preserving all existing AdGuard `user_rules`.
+- **Protected-device guardrails:** Blocks per-device content blocking, website blocks, service blocks, and internet pause requests targeting the homelab server, Docker subnets, gateway, or user-configured exempt IPs (HTTP 400 in the API; disabled controls in the UI).
+
+### Added
+- **Homelab protection status card:** Content blocking displays live protection status, diagnostic issues, a one-click `Protect homelab now` button, and an inline editor for additional exempt IPs or CIDRs (`POST /api/blocking/homelab-exemption/enforce`).
+- **DNS bypass warning in Content blocking:** Flags online devices bypassing AdGuard Home (for example via iOS IPv6 DNS, Limit IP Address Tracking, or iCloud Private Relay), lists the fix steps, and adds a one-click `Block iCloud Private Relay` button when not yet enabled.
+
 ## v1.2.0 — 2026-12-31
 
 ### Added

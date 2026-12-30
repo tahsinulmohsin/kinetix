@@ -326,12 +326,27 @@ export interface DeviceBlockingPolicy {
   adguard_connected: boolean
 }
 
+export interface HomelabExemptionStatus {
+  adguard_connected: boolean
+  protected: boolean
+  client_name: string
+  current_ids: string[]
+  expected_ids: string[]
+  missing_ids: string[]
+  issues: string[]
+  use_global_settings: boolean
+  filtering_enabled: boolean
+  use_global_blocked_services: boolean
+  custom_ips: string
+}
+
 export interface BlockingOverviewResponse {
   global: GlobalBlockingPolicy
   categories: BlockCategory[]
   all_services: AdGuardServiceItem[]
   blocked_websites: BlockedWebsiteItem[]
   block_page: BlockPageConfig
+  homelab_exemption: HomelabExemptionStatus
 }
 
 export interface TelemetryTarget {

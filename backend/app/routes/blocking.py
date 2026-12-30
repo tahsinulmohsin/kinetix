@@ -10,13 +10,16 @@ from pydantic import BaseModel
 
 from ..auth import get_current_user
 from ..config import settings
-from ..db import get_all_settings, get_db, set_setting
+from ..db import get_all_settings, get_db, get_setting, set_setting
 from ..workers.adguard import (
     BLOCK_CATEGORIES,
     apply_adguard_scoped_domain_rule,
+    ensure_homelab_exemption,
     get_adguard_client_policy,
     get_adguard_global_blocking,
     get_adguard_services_catalog,
+    get_homelab_exemption_status,
+    is_protected_homelab_ip,
     normalize_block_domain,
     set_adguard_blocking_mode,
     set_adguard_client_policy,
@@ -65,6 +68,10 @@ class BlockPageUpdateBody(BaseModel):
     show_domain: Optional[bool] = None
     ip: Optional[str] = None
     mode: Optional[str] = None
+
+
+class HomelabExemptionBody(BaseModel):
+    custom_ips: Optional[str] = None
 
 
 def _is_local_host_header(host: str) -> bool:
@@ -286,18 +293,40 @@ async def blocking_overview(_: dict = Depends(get_current_user)):
         websites = [dict(r) for r in await cur.fetchall()]
 
     block_page = await _read_block_page_config(db)
+    homelab_exemption = await get_homelab_exemption_status()
     return {
         "global": global_policy,
         "categories": categories,
         "all_services": catalog,
         "blocked_websites": websites,
         "block_page": block_page,
+        "homelab_exemption": homelab_exemption,
     }
+
+
+@router.post("/api/blocking/homelab-exemption/enforce")
+async def enforce_homelab_exemption(body: HomelabExemptionBody, _: dict = Depends(get_current_user)):
+    db = await get_db()
+    res = await ensure_homelab_exemption(custom_ips=body.custom_ips)
+    if not res.get("ok"):
+        status_code = 400 if res.get("validation_error") else 502
+        raise HTTPException(status_code=status_code, detail=res.get("message") or "Failed to update Homelab exemption")
+    status = res["status"]
+    await alert_manager.emit_event(
+        db,
+        severity="info",
+        source="blocking:homelab",
+        title="Homelab & Docker DNS exemption verified",
+        detail=f"Client '{status.get('client_name')}' exempt with {len(status.get('current_ids') or [])} protected IP/CIDR entries.",
+    )
+    return {"ok": True, "homelab_exemption": status}
 
 
 @router.put("/api/blocking/global")
 async def update_global_blocking(body: GlobalBlockingBody, _: dict = Depends(get_current_user)):
     db = await get_db()
+    if await get_setting(db, "homelab_exempt_enabled", "1") != "0":
+        await ensure_homelab_exemption()
     changes: list[str] = []
 
     if body.parental_enabled is not None:
@@ -333,7 +362,11 @@ async def update_global_blocking(body: GlobalBlockingBody, _: dict = Depends(get
             detail="; ".join(changes),
         )
 
-    return {"ok": True, "global": await get_adguard_global_blocking()}
+    return {
+        "ok": True,
+        "global": await get_adguard_global_blocking(),
+        "homelab_exemption": await get_homelab_exemption_status(),
+    }
 
 
 @router.get("/api/blocking/device/{device_id}")
@@ -344,13 +377,15 @@ async def get_device_blocking(device_id: int, _: dict = Depends(get_current_user
     if not row:
         raise HTTPException(status_code=404, detail="Device not found")
     ip = str(row["ip"] or "").strip()
+    extra_csv = await get_setting(db, "homelab_exempt_ips", "")
+    protected = is_protected_homelab_ip(ip, extra_csv)
     policy = await get_adguard_client_policy(ip)
     async with db.execute(
         "SELECT * FROM blocked_websites WHERE scope = 'device' AND device_ip = ? ORDER BY created_at DESC",
         (ip,),
     ) as cur:
         websites = [dict(r) for r in await cur.fetchall()]
-    return {"device_id": device_id, "ip": ip, "policy": policy, "blocked_websites": websites}
+    return {"device_id": device_id, "ip": ip, "protected": protected, "policy": policy, "blocked_websites": websites}
 
 
 @router.put("/api/blocking/device/{device_id}")
@@ -361,6 +396,12 @@ async def update_device_blocking(device_id: int, body: DeviceBlockingBody, _: di
     if not row:
         raise HTTPException(status_code=404, detail="Device not found")
     ip = str(row["ip"] or "").strip()
+    extra_csv = await get_setting(db, "homelab_exempt_ips", "")
+    if is_protected_homelab_ip(ip, extra_csv):
+        raise HTTPException(
+            status_code=400,
+            detail="This IP belongs to the homelab server, Docker network, or gateway and is protected from content blocking.",
+        )
     label = str(row["custom_name"] or row["hostname"] or ip)
     res = await set_adguard_client_policy(
         ip,
@@ -392,7 +433,10 @@ async def add_blocked_website(body: BlockedWebsiteCreateBody, _: dict = Depends(
     db = await get_db()
     device_ip = ""
     device_name = ""
-    if body.scope == "device":
+    if body.scope == "global":
+        if await get_setting(db, "homelab_exempt_enabled", "1") != "0":
+            await ensure_homelab_exemption()
+    elif body.scope == "device":
         if not body.device_id:
             raise HTTPException(status_code=400, detail="Select a device for per-device blocking")
         async with db.execute("SELECT ip, custom_name, hostname FROM devices WHERE id = ?", (body.device_id,)) as cur:
@@ -400,6 +444,12 @@ async def add_blocked_website(body: BlockedWebsiteCreateBody, _: dict = Depends(
         if not row or not row["ip"]:
             raise HTTPException(status_code=404, detail="Device not found")
         device_ip = str(row["ip"]).strip()
+        extra_csv = await get_setting(db, "homelab_exempt_ips", "")
+        if is_protected_homelab_ip(device_ip, extra_csv):
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot block websites on the homelab server, Docker network, or gateway.",
+            )
         device_name = str(row["custom_name"] or row["hostname"] or device_ip)
 
     res = await apply_adguard_scoped_domain_rule(domain, body.scope, device_ip=device_ip, block=True)

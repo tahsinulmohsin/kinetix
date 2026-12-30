@@ -5,6 +5,7 @@ import fnmatch
 import ipaddress
 import logging
 import re
+import socket
 import time
 from datetime import datetime
 from typing import Any, Optional
@@ -13,7 +14,7 @@ import aiosqlite
 import httpx
 
 from ..config import settings
-from ..db import get_db, get_setting
+from ..db import get_db, get_setting, set_setting
 from ..ws_manager import hub
 
 logger = logging.getLogger("netmon.adguard")
@@ -988,8 +989,313 @@ async def apply_adguard_scoped_domain_rule(
         return {"ok": False, "message": f"AdGuard request failed: {exc.__class__.__name__}"}
 
 
+DOCKER_CIDR = "172.16.0.0/12"
+DOCKER_FALLBACK_GATEWAYS = [
+    "172.17.0.1",
+    "172.18.0.1",
+    "172.19.0.1",
+    "172.20.0.1",
+    "172.21.0.1",
+]
+_HOMELAB_SAFE_SEARCH_OFF = {
+    "enabled": False,
+    "bing": False,
+    "duckduckgo": False,
+    "ecosia": False,
+    "google": False,
+    "pixabay": False,
+    "yandex": False,
+    "youtube": False,
+}
+
+
+def detect_host_lan_ip(fallback: str = "192.168.31.10") -> str:
+    try:
+        target = (settings.gateway_ip or "1.1.1.1").strip() or "1.1.1.1"
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((target, 80))
+            ip = str(s.getsockname()[0] or "").strip()
+            if ip and not ip.startswith("127."):
+                return ip
+    except Exception:
+        pass
+    return fallback
+
+
+def _parse_extra_ip_tokens(extra_csv: str) -> tuple[list[str], list[str]]:
+    valid: list[str] = []
+    invalid: list[str] = []
+    for raw in re.split(r"[\s,;]+", extra_csv or ""):
+        tok = raw.strip()
+        if not tok:
+            continue
+        try:
+            net = ipaddress.ip_network(tok, strict=False)
+            norm = str(net.network_address) if (
+                (net.version == 4 and net.prefixlen == 32)
+                or (net.version == 6 and net.prefixlen == 128)
+            ) else str(net)
+            if norm not in valid:
+                valid.append(norm)
+        except ValueError:
+            invalid.append(tok)
+    return valid, invalid
+
+
+def get_expected_homelab_ids(extra_csv: str = "", include_docker_cidr: bool = True) -> list[str]:
+    host_ip = detect_host_lan_ip()
+    ordered = ["127.0.0.1", "::1", host_ip, "172.21.0.1"]
+    if include_docker_cidr:
+        ordered.append(DOCKER_CIDR)
+    else:
+        ordered.extend(DOCKER_FALLBACK_GATEWAYS)
+    extra_valid, _ = _parse_extra_ip_tokens(extra_csv)
+    ordered.extend(extra_valid)
+    dedup: list[str] = []
+    for item in ordered:
+        s = item.strip()
+        if s and s not in dedup:
+            dedup.append(s)
+    return dedup
+
+
+def _id_covered_by(candidate: str, current_ids: list[str]) -> bool:
+    if candidate in current_ids:
+        return True
+    try:
+        cand_net = ipaddress.ip_network(candidate, strict=False)
+    except ValueError:
+        return False
+    for cur in current_ids:
+        try:
+            cur_net = ipaddress.ip_network(cur, strict=False)
+        except ValueError:
+            continue
+        if cur_net.version == cand_net.version and cand_net.subnet_of(cur_net):
+            return True
+    return False
+
+
+def is_protected_homelab_ip(ip: str, extra_csv: str = "") -> bool:
+    clean = (ip or "").strip()
+    if not clean:
+        return False
+    if clean in (settings.gateway_ip, detect_host_lan_ip(), "127.0.0.1", "::1"):
+        return True
+    try:
+        addr = ipaddress.ip_address(clean)
+    except ValueError:
+        return False
+    if addr.is_loopback:
+        return True
+    try:
+        if addr in ipaddress.ip_network(DOCKER_CIDR):
+            return True
+    except ValueError:
+        pass
+    extra_valid, _ = _parse_extra_ip_tokens(extra_csv)
+    for tok in extra_valid:
+        try:
+            if addr in ipaddress.ip_network(tok, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _find_homelab_client(clients: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    for c in clients:
+        if str(c.get("name") or "").strip().lower() == "homelab":
+            return c
+    for c in clients:
+        ids = [str(x).strip() for x in (c.get("ids") or [])]
+        if "127.0.0.1" in ids or "172.21.0.1" in ids:
+            return c
+    return None
+
+
+async def get_homelab_exemption_status() -> dict[str, Any]:
+    db = await get_db()
+    url, auth = await _get_adguard_cfg(db)
+    custom_ips = await get_setting(db, "homelab_exempt_ips", "")
+    expected_ids = get_expected_homelab_ids(custom_ips, include_docker_cidr=True)
+    empty: dict[str, Any] = {
+        "adguard_connected": False,
+        "protected": False,
+        "client_name": "Homelab",
+        "current_ids": [],
+        "expected_ids": expected_ids,
+        "missing_ids": expected_ids,
+        "issues": ["AdGuard Home is not connected"],
+        "use_global_settings": True,
+        "filtering_enabled": True,
+        "use_global_blocked_services": True,
+        "custom_ips": custom_ips,
+    }
+    if not url:
+        return empty
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(f"{url}/control/clients", auth=auth)
+            if r.status_code != 200:
+                return empty
+            clients = r.json().get("clients") or []
+            hc = _find_homelab_client(clients)
+            if hc is None:
+                return {
+                    **empty,
+                    "adguard_connected": True,
+                    "issues": ["AdGuard Home has no persistent Homelab exemption client yet"],
+                }
+            current_ids = [str(x).strip() for x in (hc.get("ids") or []) if str(x).strip()]
+            use_global_settings = bool(hc.get("use_global_settings", True))
+            filtering_enabled = bool(hc.get("filtering_enabled", True))
+            parental_enabled = bool(hc.get("parental_enabled", False))
+            safebrowsing_enabled = bool(hc.get("safebrowsing_enabled", False))
+            ss = hc.get("safe_search") or {}
+            safe_search_enabled = bool(ss.get("enabled", False)) if isinstance(ss, dict) else False
+            use_global_blocked = bool(hc.get("use_global_blocked_services", True))
+            blocked_services = list(hc.get("blocked_services") or [])
+
+            # If AdGuard rejected 172.16.0.0/12 CIDR and fallback gateways are all present, treat Docker as covered
+            docker_fallback_covered = all(_id_covered_by(gw, current_ids) for gw in DOCKER_FALLBACK_GATEWAYS)
+            missing_ids = [
+                eid
+                for eid in expected_ids
+                if not _id_covered_by(eid, current_ids)
+                and not (eid == DOCKER_CIDR and docker_fallback_covered)
+            ]
+
+            issues: list[str] = []
+            if use_global_settings:
+                issues.append("AdGuard Homelab client still inherits global settings (use_global_settings is enabled)")
+            if filtering_enabled:
+                issues.append("AdGuard filtering is enabled on the Homelab client")
+            if parental_enabled:
+                issues.append("Parental/adult filter is enabled on the Homelab client")
+            if safebrowsing_enabled:
+                issues.append("Safe browsing is enabled on the Homelab client")
+            if safe_search_enabled:
+                issues.append("Safe Search is enabled on the Homelab client")
+            if use_global_blocked:
+                issues.append("Homelab client still inherits global blocked services")
+            if blocked_services:
+                issues.append(f"Homelab client has {len(blocked_services)} blocked service(s)")
+            if missing_ids:
+                issues.append(f"Missing protected IPs: {', '.join(missing_ids)}")
+
+            return {
+                "adguard_connected": True,
+                "protected": len(issues) == 0,
+                "client_name": str(hc.get("name") or "Homelab"),
+                "current_ids": current_ids,
+                "expected_ids": expected_ids,
+                "missing_ids": missing_ids,
+                "issues": issues,
+                "use_global_settings": use_global_settings,
+                "filtering_enabled": filtering_enabled,
+                "use_global_blocked_services": use_global_blocked,
+                "custom_ips": custom_ips,
+            }
+    except Exception:
+        return empty
+
+
+async def ensure_homelab_exemption(custom_ips: Optional[str] = None) -> dict[str, Any]:
+    db = await get_db()
+    if custom_ips is not None:
+        valid_extra, invalid_extra = _parse_extra_ip_tokens(custom_ips)
+        if invalid_extra:
+            return {
+                "ok": False,
+                "validation_error": True,
+                "message": f"Invalid IP or CIDR entry: {', '.join(invalid_extra)}",
+            }
+        normalized_csv = ", ".join(valid_extra)
+        await set_setting(db, "homelab_exempt_ips", normalized_csv)
+    else:
+        normalized_csv = await get_setting(db, "homelab_exempt_ips", "")
+
+    url, auth = await _get_adguard_cfg(db)
+    if not url:
+        return {"ok": False, "message": "AdGuard Home URL is not configured"}
+
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            r = await client.get(f"{url}/control/clients", auth=auth)
+            if r.status_code != 200:
+                return {"ok": False, "message": f"AdGuard clients HTTP {r.status_code}"}
+            clients = r.json().get("clients") or []
+            existing = _find_homelab_client(clients)
+
+            async def _push(include_cidr: bool) -> httpx.Response:
+                expected = get_expected_homelab_ids(normalized_csv, include_docker_cidr=include_cidr)
+                merged_ids: list[str] = []
+                if existing is not None:
+                    for x in existing.get("ids") or []:
+                        sx = str(x).strip()
+                        if sx and sx not in merged_ids:
+                            merged_ids.append(sx)
+                for x in expected:
+                    if x not in merged_ids:
+                        merged_ids.append(x)
+
+                if existing is not None:
+                    data = dict(existing)
+                    data["ids"] = merged_ids
+                    data["use_global_settings"] = False
+                    data["filtering_enabled"] = False
+                    data["parental_enabled"] = False
+                    data["safebrowsing_enabled"] = False
+                    data["safe_search"] = dict(_HOMELAB_SAFE_SEARCH_OFF)
+                    data["use_global_blocked_services"] = False
+                    data["blocked_services"] = []
+                    return await client.post(
+                        f"{url}/control/clients/update",
+                        json={"name": existing["name"], "data": data},
+                        auth=auth,
+                    )
+
+                payload = {
+                    "name": "Homelab",
+                    "ids": merged_ids,
+                    "use_global_settings": False,
+                    "filtering_enabled": False,
+                    "parental_enabled": False,
+                    "safebrowsing_enabled": False,
+                    "safe_search": dict(_HOMELAB_SAFE_SEARCH_OFF),
+                    "use_global_blocked_services": False,
+                    "blocked_services": [],
+                    "tags": [],
+                    "upstreams": [],
+                }
+                return await client.post(f"{url}/control/clients/add", json=payload, auth=auth)
+
+            ur = await _push(include_cidr=True)
+            if ur.status_code == 400:
+                logger.info("AdGuard rejected CIDR in Homelab client ids (%s); retrying with bridge gateways", ur.text[:120])
+                ur = await _push(include_cidr=False)
+            if ur.status_code != 200:
+                return {"ok": False, "message": f"AdGuard Homelab client update HTTP {ur.status_code}: {ur.text[:120]}"}
+
+        status = await get_homelab_exemption_status()
+        return {"ok": True, "status": status}
+    except Exception as exc:
+        return {"ok": False, "message": f"AdGuard request failed: {exc.__class__.__name__}"}
+
+
 async def adguard_loop() -> None:
     await asyncio.sleep(3)
+    try:
+        db = await get_db()
+        if await get_setting(db, "homelab_exempt_enabled", "1") != "0":
+            res = await ensure_homelab_exemption()
+            if res.get("ok"):
+                logger.info("Homelab & Docker DNS exemption verified (protected=%s)", res["status"].get("protected"))
+            else:
+                logger.warning("Homelab exemption startup check skipped: %s", res.get("message"))
+    except Exception as exc:
+        logger.debug("Homelab exemption startup check error: %s", exc)
     async with httpx.AsyncClient(timeout=6.0) as client:
         while True:
             try:

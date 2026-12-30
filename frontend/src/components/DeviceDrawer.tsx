@@ -420,7 +420,11 @@ export function DeviceDrawer({
               )}
             </div>
 
-            {controls?.adguard_connected && (
+            {controls?.protected ? (
+              <div className="rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-2.5 text-[12px] text-[#85858b] leading-relaxed">
+                Protected infrastructure device — exempt from internet pause and DNS content blocking so homelab services stay unaffected.
+              </div>
+            ) : controls?.adguard_connected && (
               <div className="space-y-2.5">
                 <div className="grid grid-cols-2 gap-2">
                   <button

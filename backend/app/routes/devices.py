@@ -12,9 +12,10 @@ from pydantic import BaseModel
 
 from ..auth import get_current_user
 from ..config import settings
-from ..db import get_db
+from ..db import get_db, get_setting
 from ..workers.adguard import (
     get_adguard_client_policy,
+    is_protected_homelab_ip,
     set_adguard_client_blocked_services,
 )
 from ..workers.alerts import alert_manager
@@ -350,7 +351,8 @@ async def device_controls(device_id: int, _: dict = Depends(get_current_user)):
     pause_supported = bool(caps.get("device_pause", False))
     meta = meta_map.get(mac_l) or {}
     wan_allowed = bool(meta.get("wan_allowed", True))
-    protected = ip in (settings.gateway_ip, "192.168.31.10", "127.0.0.1")
+    extra_csv = await get_setting(db, "homelab_exempt_ips", "")
+    protected = is_protected_homelab_ip(ip, extra_csv)
     has_mac = len(re.sub(r"[^0-9a-fA-F]", "", mac_l)) == 12
     ag = await get_adguard_client_policy(ip) if ip else {
         "blocked_services": [],
@@ -379,7 +381,8 @@ async def device_set_internet(device_id: int, body: DeviceInternetBody, _: dict 
         raise HTTPException(status_code=404, detail="Device not found")
     ip = (row["ip"] or "").strip()
     mac = (row["mac"] or "").strip()
-    if ip in (settings.gateway_ip, "192.168.31.10", "127.0.0.1"):
+    extra_csv = await get_setting(db, "homelab_exempt_ips", "")
+    if is_protected_homelab_ip(ip, extra_csv):
         raise HTTPException(status_code=400, detail="Cannot pause the gateway or homelab server")
     if len(re.sub(r"[^0-9a-fA-F]", "", mac)) != 12:
         raise HTTPException(status_code=400, detail="Valid MAC address is required")
@@ -411,6 +414,9 @@ async def device_set_blocked_services(
     ip = (row["ip"] or "").strip()
     if not ip:
         raise HTTPException(status_code=400, detail="Device IP is required")
+    extra_csv = await get_setting(db, "homelab_exempt_ips", "")
+    if is_protected_homelab_ip(ip, extra_csv):
+        raise HTTPException(status_code=400, detail="Cannot block services on the homelab server, Docker network, or gateway.")
     label = row["custom_name"] or row["hostname"] or ip
     res = await set_adguard_client_blocked_services(ip, label, body.services)
     if not res.get("ok"):

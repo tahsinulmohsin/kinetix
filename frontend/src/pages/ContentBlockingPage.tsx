@@ -17,6 +17,7 @@ import type {
   BlockPageConfig,
   DeviceBlockingPolicy,
   DeviceInfo,
+  HomelabExemptionStatus,
   TabId,
 } from '../types'
 import { deviceDisplayName, formatRelativeTime } from '../lib/format'
@@ -44,6 +45,9 @@ export function ContentBlockingPage({
   const [selectedDeviceId, setSelectedDeviceId] = useState<number | null>(null)
   const [data, setData] = useState<BlockingOverviewResponse | null>(null)
   const [devPolicy, setDevPolicy] = useState<DeviceBlockingPolicy | null>(null)
+  const [devProtected, setDevProtected] = useState(false)
+  const [showExemptEditor, setShowExemptEditor] = useState(false)
+  const [exemptInput, setExemptInput] = useState('')
 
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -86,6 +90,7 @@ export function ContentBlockingPage({
       setBpFooter(ov.block_page.footer)
       setBpAccent(ov.block_page.accent)
       setBpShowDomain(ov.block_page.show_domain)
+      setExemptInput(ov.homelab_exemption?.custom_ips || '')
       setError('')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load content blocking')
@@ -110,10 +115,12 @@ export function ContentBlockingPage({
 
   const loadDevicePolicy = useCallback(async (devId: number) => {
     try {
-      const res = await apiFetch<{ policy: DeviceBlockingPolicy }>(`/api/blocking/device/${devId}`)
+      const res = await apiFetch<{ policy: DeviceBlockingPolicy; protected?: boolean }>(`/api/blocking/device/${devId}`)
       setDevPolicy(res.policy)
+      setDevProtected(Boolean(res.protected))
     } catch {
       setDevPolicy(null)
+      setDevProtected(false)
     }
   }, [])
 
@@ -150,14 +157,46 @@ export function ContentBlockingPage({
     setBusy(true)
     setError('')
     try {
-      const res = await apiFetch<{ ok: boolean; global: BlockingOverviewResponse['global'] }>('/api/blocking/global', {
+      const res = await apiFetch<{
+        ok: boolean
+        global: BlockingOverviewResponse['global']
+        homelab_exemption?: HomelabExemptionStatus
+      }>('/api/blocking/global', {
         method: 'PUT',
         body: JSON.stringify(payload),
       })
-      setData((prev) => (prev ? { ...prev, global: res.global } : prev))
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              global: res.global,
+              homelab_exemption: res.homelab_exemption || prev.homelab_exemption,
+            }
+          : prev,
+      )
       flashNotice(msg)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update network policy')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleEnforceHomelab = async (customIps?: string) => {
+    setBusy(true)
+    setError('')
+    try {
+      const body = customIps !== undefined ? { custom_ips: customIps } : {}
+      const res = await apiFetch<{ ok: boolean; homelab_exemption: HomelabExemptionStatus }>(
+        '/api/blocking/homelab-exemption/enforce',
+        { method: 'POST', body: JSON.stringify(body) },
+      )
+      setData((prev) => (prev ? { ...prev, homelab_exemption: res.homelab_exemption } : prev))
+      setExemptInput(res.homelab_exemption.custom_ips || '')
+      if (customIps !== undefined) setShowExemptEditor(false)
+      flashNotice('Homelab and Docker DNS exemption verified')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to protect homelab services')
     } finally {
       setBusy(false)
     }
@@ -316,6 +355,13 @@ export function ContentBlockingPage({
 
   const adultEnabled = scope === 'global' ? Boolean(data?.global.parental_enabled) : Boolean(devPolicy?.parental_enabled)
   const safeSearchEnabled = scope === 'global' ? Boolean(data?.global.safe_search_enabled) : Boolean(devPolicy?.safe_search_enabled)
+  const controlsDisabled = busy || (scope === 'device' && devProtected)
+  const homelab = data?.homelab_exemption
+  const bypassDevices = useMemo(
+    () => devices.filter((d) => Boolean(d.is_online) && Boolean(d.dns_bypass)),
+    [devices],
+  )
+  const privateRelayBlocked = (data?.global.blocked_services || []).includes('icloud_private_relay')
   const accentMeta = ACCENT_OPTIONS.find((a) => a.id === bpAccent) || ACCENT_OPTIONS[0]
   const blockPageUrl = `${window.location.protocol}//${window.location.host}/blocked`
 
@@ -340,6 +386,133 @@ export function ContentBlockingPage({
           >
             Open settings
           </button>
+        </div>
+      )}
+
+      {/* Homelab & Docker Exemption Card */}
+      {data?.global.adguard_connected && homelab && (
+        <div
+          className={`rounded-[14px] border px-4 py-3.5 text-[13px] ${
+            homelab.protected
+              ? 'border-[rgba(237,237,237,0.08)] bg-[#19191b]'
+              : 'border-[#e5a93c]/35 bg-[#e5a93c]/8'
+          }`}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 font-medium text-[#ededed]">
+                <span
+                  className="h-2 w-2 rounded-full shrink-0"
+                  style={{ background: homelab.protected ? '#4cc38a' : '#e5a93c' }}
+                  aria-hidden="true"
+                />
+                <span>
+                  {homelab.protected
+                    ? 'Homelab and Docker services are exempt from blocking'
+                    : 'Homelab DNS exemption needs attention'}
+                </span>
+              </div>
+              {homelab.protected ? (
+                <p className="text-[12px] text-[#85858b] leading-relaxed">
+                  WordPress, Facebook and Google Analytics server integrations, and all containers on{' '}
+                  <span className="text-[#a1a1a6] tabular-nums">{homelab.current_ids.join(', ')}</span>{' '}
+                  bypass AdGuard restrictions. External website visitors are unaffected.
+                </p>
+              ) : (
+                <ul className="text-[12px] text-[#ededed]/85 space-y-0.5 pl-4 list-disc">
+                  {homelab.issues.map((issue) => (
+                    <li key={issue}>{issue}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {!homelab.protected && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleEnforceHomelab()}
+                  className="btn-primary h-8 rounded-lg px-3 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                >
+                  Protect homelab now
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowExemptEditor((v) => !v)}
+                className="btn-secondary h-8 rounded-lg px-3 text-[12px] font-medium cursor-pointer"
+              >
+                {showExemptEditor ? 'Close' : 'Edit exempt IPs'}
+              </button>
+            </div>
+          </div>
+
+          {showExemptEditor && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                handleEnforceHomelab(exemptInput)
+              }}
+              className="mt-3 pt-3 border-t border-[rgba(237,237,237,0.08)] flex flex-wrap items-center gap-2.5"
+            >
+              <input
+                value={exemptInput}
+                onChange={(e) => setExemptInput(e.target.value)}
+                placeholder="Optional extra IPs or CIDRs, e.g. 192.168.31.20, 10.0.0.0/24"
+                aria-label="Extra exempt IPs or CIDRs"
+                className="flex-1 min-w-[240px] h-9 rounded-lg border border-[rgba(237,237,237,0.12)] bg-[#141415] px-3 text-[12px] text-[#ededed] placeholder-[#85858b] focus:border-[#52a8ff] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="btn-primary h-9 rounded-lg px-3.5 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+              >
+                Save and enforce
+              </button>
+            </form>
+          )}
+        </div>
+      )}
+
+      {/* DNS Bypass Warning Banner */}
+      {data?.global.adguard_connected && bypassDevices.length > 0 && (
+        <div className="rounded-[14px] border border-[#e5a93c]/30 bg-[#e5a93c]/8 px-4 py-3.5 text-[13px] flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <WarningCircle size={16} className="shrink-0 mt-0.5 text-[#e5a93c]" aria-hidden="true" />
+            <div className="space-y-1">
+              <div className="font-medium text-[#ededed]">
+                {bypassDevices.length === 1
+                  ? `${deviceDisplayName(bypassDevices[0])} (${bypassDevices[0].ip}) is bypassing AdGuard DNS`
+                  : `${bypassDevices.length} devices are bypassing AdGuard DNS`}
+              </div>
+              <p className="text-[12px] text-[#a1a1a6] leading-relaxed">
+                {bypassDevices.length > 1 && (
+                  <span className="text-[#ededed]">
+                    {bypassDevices.map((d) => `${deviceDisplayName(d)} (${d.ip})`).join(', ')}.{' '}
+                  </span>
+                )}
+                Content blocking will not apply until their DNS queries reach AdGuard Home. On iPhone or iPad, turn off
+                <span className="text-[#ededed]"> Limit IP Address Tracking</span> in Wi-Fi settings, set Manual DNS to{' '}
+                <span className="text-[#ededed] tabular-nums">{data.block_page.ip || '192.168.31.10'}</span> (or disable IPv6 DNS on the router),
+                and ensure no VPN or Secure DNS profile is active.
+              </p>
+            </div>
+          </div>
+          {!privateRelayBlocked && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                updateGlobal(
+                  { blocked_services: [...(data.global.blocked_services || []), 'icloud_private_relay'] },
+                  'Blocked iCloud Private Relay across the network',
+                )
+              }
+              className="btn-secondary shrink-0 h-8 rounded-lg px-3 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+            >
+              Block iCloud Private Relay
+            </button>
+          )}
         </div>
       )}
 
@@ -405,6 +578,18 @@ export function ContentBlockingPage({
         </div>
       )}
 
+      {scope === 'device' && devProtected && (
+        <div className="rounded-xl border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-4 py-3 text-[13px] text-[#a1a1a6]">
+          Protected infrastructure device — content blocking is disabled so homelab containers and DNS keep working.
+        </div>
+      )}
+
+      {scope === 'device' && !devProtected && selectedDevice?.dns_bypass && (
+        <div className="rounded-xl border border-[#e5a93c]/30 bg-[#e5a93c]/8 px-4 py-2.5 text-[12px] text-[#ededed]/90">
+          {deviceDisplayName(selectedDevice)} is currently bypassing AdGuard DNS. Per-device rules below will take effect once DNS queries go through AdGuard Home.
+        </div>
+      )}
+
       {/* Section 1: Adult & Safety Filters */}
       <section className="rounded-[14px] border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-5 space-y-4">
         <div>
@@ -428,7 +613,7 @@ export function ContentBlockingPage({
           <div className={`grid grid-cols-1 ${scope === 'global' ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-3`}>
             <button
               type="button"
-              disabled={busy}
+              disabled={controlsDisabled}
               onClick={() =>
                 scope === 'global'
                   ? updateGlobal({ parental_enabled: !adultEnabled }, `Adult filter ${!adultEnabled ? 'enabled' : 'disabled'}`)
@@ -483,7 +668,7 @@ export function ContentBlockingPage({
 
             <button
               type="button"
-              disabled={busy}
+              disabled={controlsDisabled}
               onClick={() =>
                 scope === 'global'
                   ? updateGlobal({ safe_search_enabled: !safeSearchEnabled }, `Safe Search ${!safeSearchEnabled ? 'enabled' : 'disabled'}`)
@@ -533,7 +718,7 @@ export function ContentBlockingPage({
                   <button
                     key={s.id}
                     type="button"
-                    disabled={busy}
+                    disabled={controlsDisabled}
                     onClick={() => toggleSingleService(s.id)}
                     className={`rounded-[6px] border px-2.5 py-1 text-[12px] cursor-pointer transition-colors disabled:opacity-50 ${
                       blocked
@@ -571,7 +756,7 @@ export function ContentBlockingPage({
                     </div>
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={controlsDisabled}
                       onClick={() => toggleCategory(cat.name, cat.services)}
                       className={`shrink-0 rounded-[6px] border px-2.5 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-50 ${
                         allBlocked
@@ -603,7 +788,7 @@ export function ContentBlockingPage({
                           <button
                             key={sid}
                             type="button"
-                            disabled={busy}
+                            disabled={controlsDisabled}
                             onClick={() => toggleSingleService(sid)}
                             className={`rounded-[6px] border px-2 py-0.5 text-[11px] cursor-pointer disabled:opacity-50 ${
                               isB
@@ -663,7 +848,7 @@ export function ContentBlockingPage({
           />
           <button
             type="submit"
-            disabled={busy}
+            disabled={controlsDisabled}
             className="btn-primary inline-flex h-9 items-center gap-1.5 rounded-lg px-4 text-[12px] font-medium cursor-pointer disabled:opacity-60"
           >
             <Plus size={13} weight="bold" aria-hidden="true" />
