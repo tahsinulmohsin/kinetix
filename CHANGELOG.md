@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.2.2 — 2026-12-31
+
+### Changed
+- **iCloud Private Relay toggle:** Added a dedicated Block / Allow toggle card for `icloud_private_relay` in Content blocking (supports both entire-network and per-device scopes), a two-way Block / Allow button in the DNS bypass banner, and a per-device quick toggle in the Device drawer. Kept iCloud Private Relay allowed globally unless the user turns blocking on.
+
 ## v1.2.1 — 2026-12-31
 
 ### Fixed

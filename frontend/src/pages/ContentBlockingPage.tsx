@@ -362,6 +362,7 @@ export function ContentBlockingPage({
     [devices],
   )
   const privateRelayBlocked = (data?.global.blocked_services || []).includes('icloud_private_relay')
+  const scopePrivateRelayBlocked = activeBlockedSet.has('icloud_private_relay')
   const accentMeta = ACCENT_OPTIONS.find((a) => a.id === bpAccent) || ACCENT_OPTIONS[0]
   const blockPageUrl = `${window.location.protocol}//${window.location.host}/blocked`
 
@@ -498,21 +499,25 @@ export function ContentBlockingPage({
               </p>
             </div>
           </div>
-          {!privateRelayBlocked && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                updateGlobal(
-                  { blocked_services: [...(data.global.blocked_services || []), 'icloud_private_relay'] },
-                  'Blocked iCloud Private Relay across the network',
-                )
-              }
-              className="btn-secondary shrink-0 h-8 rounded-lg px-3 text-[12px] font-medium cursor-pointer disabled:opacity-50"
-            >
-              Block iCloud Private Relay
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              const cur = data.global.blocked_services || []
+              const next = privateRelayBlocked
+                ? cur.filter((id) => id !== 'icloud_private_relay')
+                : [...cur, 'icloud_private_relay']
+              updateGlobal(
+                { blocked_services: next },
+                privateRelayBlocked
+                  ? 'Allowed iCloud Private Relay across the network'
+                  : 'Blocked iCloud Private Relay across the network',
+              )
+            }}
+            className="btn-secondary shrink-0 h-8 rounded-lg px-3 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+          >
+            {privateRelayBlocked ? 'Allow iCloud Private Relay' : 'Block iCloud Private Relay'}
+          </button>
         </div>
       )}
 
@@ -610,7 +615,7 @@ export function ContentBlockingPage({
             <div className="h-20 skeleton" />
           </div>
         ) : (
-          <div className={`grid grid-cols-1 ${scope === 'global' ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-3`}>
+          <div className={`grid grid-cols-1 ${scope === 'global' ? 'md:grid-cols-2' : 'md:grid-cols-3'} gap-3`}>
             <button
               type="button"
               disabled={controlsDisabled}
@@ -688,6 +693,27 @@ export function ContentBlockingPage({
               </div>
               <p className="text-[12px] text-[#85858b] mt-1">
                 Google, YouTube, Bing, DuckDuckGo, and Pixabay
+              </p>
+            </button>
+
+            <button
+              type="button"
+              disabled={controlsDisabled}
+              onClick={() => toggleSingleService('icloud_private_relay')}
+              className={`text-left rounded-xl border p-4 transition-colors cursor-pointer disabled:opacity-50 ${
+                scopePrivateRelayBlocked
+                  ? 'border-[#e5484d]/40 bg-[#e5484d]/10'
+                  : 'border-[rgba(237,237,237,0.08)] bg-[#141415] hover:border-[rgba(237,237,237,0.16)]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13px] font-medium text-[#ededed]">iCloud Private Relay</span>
+                <span className={`text-[11px] font-medium ${scopePrivateRelayBlocked ? 'text-[#f2a2a4]' : 'text-[#85858b]'}`}>
+                  {scopePrivateRelayBlocked ? 'Blocked' : 'Allowed'}
+                </span>
+              </div>
+              <p className="text-[12px] text-[#85858b] mt-1">
+                Blocks Apple Private Relay so iOS/macOS use AdGuard DNS
               </p>
             </button>
           </div>

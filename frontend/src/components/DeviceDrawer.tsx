@@ -463,6 +463,19 @@ export function DeviceDrawer({
                     <div className="font-medium text-[#ededed]">Safe Search</div>
                     <div className="text-[11px]">{controls.safe_search_enabled ? 'On' : 'Off'}</div>
                   </button>
+                  <button
+                    type="button"
+                    disabled={ctrlBusy}
+                    onClick={() => toggleServiceBlock('icloud_private_relay')}
+                    className={`col-span-2 rounded-[8px] border px-2.5 py-2 text-left text-[12px] transition-colors cursor-pointer disabled:opacity-50 flex items-center justify-between gap-2 ${
+                      blockedSet.has('icloud_private_relay')
+                        ? 'border-[#e5484d]/40 bg-[#e5484d]/15 text-[#f2a2a4]'
+                        : 'border-[rgba(237,237,237,0.08)] bg-[#141415] text-[#a1a1a6] hover:text-[#ededed]'
+                    }`}
+                  >
+                    <span className="font-medium text-[#ededed]">iCloud Private Relay</span>
+                    <span className="text-[11px]">{blockedSet.has('icloud_private_relay') ? 'Blocked' : 'Allowed'}</span>
+                  </button>
                 </div>
 
                 {onManageBlocking && (
