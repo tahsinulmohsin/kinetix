@@ -1,4 +1,4 @@
-export type TabId = 'overview' | 'bandwidth' | 'activity' | 'devices' | 'settings'
+export type TabId = 'overview' | 'bandwidth' | 'activity' | 'devices' | 'blocking' | 'settings'
 
 export interface AdGuardStatus {
   state: 'initializing' | 'connected' | 'auth_required' | 'unreachable' | 'unconfigured' | 'error'
@@ -267,12 +267,71 @@ export interface DeviceControls {
   pause_supported?: boolean
   protected: boolean
   blocked_services: string[]
+  parental_enabled?: boolean
+  safe_search_enabled?: boolean
   adguard_connected: boolean
 }
 
 export interface AdGuardServiceItem {
   id: string
   name: string
+}
+
+export interface BlockCategory {
+  id: string
+  name: string
+  description: string
+  services: string[]
+}
+
+export interface BlockedWebsiteItem {
+  id: number
+  domain: string
+  scope: 'global' | 'device'
+  device_ip: string
+  device_name: string
+  reason: string
+  created_at: number
+}
+
+export interface BlockPageConfig {
+  title: string
+  message: string
+  footer: string
+  accent: 'red' | 'amber' | 'blue' | 'neutral'
+  show_domain: boolean
+  ip: string
+}
+
+export interface GlobalBlockingPolicy {
+  adguard_connected: boolean
+  parental_enabled: boolean
+  nsfw_list_enabled: boolean
+  nsfw_list_rules_count: number
+  safe_search_enabled: boolean
+  blocked_services: string[]
+  blocking_mode: string
+  blocking_ipv4: string
+  blocking_ipv6: string
+}
+
+export interface DeviceBlockingPolicy {
+  exists: boolean
+  name: string
+  parental_enabled: boolean
+  safe_search_enabled: boolean
+  blocked_services: string[]
+  use_global_settings: boolean
+  use_global_blocked_services: boolean
+  adguard_connected: boolean
+}
+
+export interface BlockingOverviewResponse {
+  global: GlobalBlockingPolicy
+  categories: BlockCategory[]
+  all_services: AdGuardServiceItem[]
+  blocked_websites: BlockedWebsiteItem[]
+  block_page: BlockPageConfig
 }
 
 export interface TelemetryTarget {

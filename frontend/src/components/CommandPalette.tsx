@@ -10,6 +10,7 @@ import {
   MagnifyingGlass,
   Pulse,
   ShieldCheck,
+  ShieldSlash,
 } from '@phosphor-icons/react'
 import type { ContainerInfo, DeviceActiveServices, DeviceInfo, TabId } from '../types'
 import { deviceDisplayName } from '../lib/format'
@@ -66,6 +67,7 @@ export function CommandPalette({
       { id: 'tab-bandwidth', group: 'Navigate', title: 'Bandwidth usage', subtitle: 'Session, hourly, weekly, monthly, custom slabs', icon: <ChartBar size={15} />, run: () => onNavigate('bandwidth') },
       { id: 'tab-activity', group: 'Navigate', title: 'Active services', subtitle: 'Live DNS feed and domain allow/block', icon: <ShieldCheck size={15} />, run: () => onNavigate('activity') },
       { id: 'tab-devices', group: 'Navigate', title: 'Devices', subtitle: 'Inventory, Wi-Fi signal, pause and service blocking', icon: <Devices size={15} />, run: () => onNavigate('devices') },
+      { id: 'tab-blocking', group: 'Navigate', title: 'Content blocking', subtitle: 'Adult filter, categories, custom websites, and block page', icon: <ShieldSlash size={15} />, run: () => onNavigate('blocking') },
       { id: 'tab-settings', group: 'Navigate', title: 'Events and settings', subtitle: 'Alerts, AdGuard, router, targets, backup', icon: <Bell size={15} />, run: () => onNavigate('settings') },
 
       { id: 'act-scan', group: 'Actions', title: 'Scan LAN network', subtitle: 'Discover new devices via ARP scan', icon: <ArrowsClockwise size={15} />, run: () => onQuickAction('scan') },

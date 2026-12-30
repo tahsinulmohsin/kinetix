@@ -5,6 +5,7 @@ import {
   Devices,
   Pulse,
   ShieldCheck,
+  ShieldSlash,
   SignOut,
   X,
   type Icon as PhosphorIcon,
@@ -28,6 +29,7 @@ const NAV_ITEMS: Array<{ id: TabId; label: string; icon: PhosphorIcon }> = [
   { id: 'bandwidth', label: 'Bandwidth usage', icon: ChartBar },
   { id: 'activity', label: 'Active services', icon: ShieldCheck },
   { id: 'devices', label: 'Devices', icon: Devices },
+  { id: 'blocking', label: 'Content blocking', icon: ShieldSlash },
   { id: 'settings', label: 'Events and settings', icon: Bell },
 ]
 

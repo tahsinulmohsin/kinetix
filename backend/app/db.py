@@ -188,6 +188,19 @@ CREATE TABLE IF NOT EXISTS speedtest_results (
 );
 
 CREATE INDEX IF NOT EXISTS idx_speedtest_ts ON speedtest_results(ts DESC);
+
+CREATE TABLE IF NOT EXISTS blocked_websites (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    domain TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'global',
+    device_ip TEXT NOT NULL DEFAULT '',
+    device_name TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    UNIQUE(domain, scope, device_ip)
+);
+
+CREATE INDEX IF NOT EXISTS idx_blocked_websites_scope ON blocked_websites(scope, device_ip);
 """
 
 SEED_RULES = [
@@ -385,6 +398,12 @@ async def init_db() -> aiosqlite.Connection:
         "daily_device_quota_gb": "15",
         "sustained_speed_mbps": "80",
         "sustained_speed_minutes": "3",
+        "block_page_title": "Access to this website is blocked",
+        "block_page_message": "This domain is restricted by your network content policy.",
+        "block_page_footer": "Contact your network administrator if you believe this is a mistake.",
+        "block_page_accent": "red",
+        "block_page_show_domain": "1",
+        "block_page_ip": "192.168.31.10",
     }
     for key, val in default_settings.items():
         await conn.execute(

@@ -40,12 +40,14 @@ export function DevicesPage({
   activeDevices = [],
   initialSelectedId = null,
   onClearInitialSelected,
+  onManageBlocking,
 }: {
   onCountChange?: () => void
   bandwidthDevices?: DeviceBandwidth[]
   activeDevices?: DeviceActiveServices[]
   initialSelectedId?: number | null
   onClearInitialSelected?: () => void
+  onManageBlocking?: (deviceId: number) => void
 }) {
   const [devices, setDevices] = useState<DeviceInfo[]>([])
   const [loading, setLoading] = useState(true)
@@ -422,6 +424,7 @@ export function DevicesPage({
         activeServices={selected ? activeLookup.get(selected.ip)?.services || [] : []}
         lastDomain={selected ? activeLookup.get(selected.ip)?.last_domain || '' : ''}
         onClose={() => setSelected(null)}
+        onManageBlocking={onManageBlocking}
         onUpdated={(updated) => {
           setDevices((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))
           setSelected(updated)

@@ -22,6 +22,7 @@ import { OverviewPage } from './pages/OverviewPage'
 import { BandwidthPage } from './pages/BandwidthPage'
 import { ActiveServicesPage } from './pages/ActiveServicesPage'
 import { DevicesPage } from './pages/DevicesPage'
+import { ContentBlockingPage } from './pages/ContentBlockingPage'
 import { EventsSettingsPage } from './pages/EventsSettingsPage'
 
 export function App() {
@@ -52,6 +53,7 @@ export function App() {
   const [paletteDevices, setPaletteDevices] = useState<DeviceInfo[]>([])
   const [logContainer, setLogContainer] = useState<ContainerInfo | null>(null)
   const [pendingDeviceId, setPendingDeviceId] = useState<number | null>(null)
+  const [pendingBlockingDeviceId, setPendingBlockingDeviceId] = useState<number | null>(null)
   const [pendingActivitySearch, setPendingActivitySearch] = useState('')
 
   useEffect(() => {
@@ -422,6 +424,17 @@ export function App() {
               activeDevices={activeDevices}
               initialSelectedId={pendingDeviceId}
               onClearInitialSelected={() => setPendingDeviceId(null)}
+              onManageBlocking={(devId) => {
+                setPendingBlockingDeviceId(devId)
+                setActiveTab('blocking')
+              }}
+            />
+          )}
+          {activeTab === 'blocking' && (
+            <ContentBlockingPage
+              initialDeviceId={pendingBlockingDeviceId}
+              onClearInitialDevice={() => setPendingBlockingDeviceId(null)}
+              onNavigate={setActiveTab}
             />
           )}
           {activeTab === 'settings' && <EventsSettingsPage onEventsChanged={refreshOverview} />}

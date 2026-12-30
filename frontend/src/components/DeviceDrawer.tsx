@@ -35,6 +35,7 @@ interface DeviceDrawerProps {
   lastDomain?: string
   onClose: () => void
   onUpdated: (d: DeviceInfo) => void
+  onManageBlocking?: (deviceId: number) => void
 }
 
 interface PingResult {
@@ -57,7 +58,14 @@ interface RdnsResult {
   error: string
 }
 
-export function DeviceDrawer({ device, activeServices = [], lastDomain = '', onClose, onUpdated }: DeviceDrawerProps) {
+export function DeviceDrawer({
+  device,
+  activeServices = [],
+  lastDomain = '',
+  onClose,
+  onUpdated,
+  onManageBlocking,
+}: DeviceDrawerProps) {
   const [customName, setCustomName] = useState('')
   const [tag, setTag] = useState('Unknown')
   const [icon, setIcon] = useState('device')
@@ -235,6 +243,35 @@ export function DeviceDrawer({ device, activeServices = [], lastDomain = '', onC
     updateBlockedServices(next)
   }
 
+  const updateDeviceSafety = async (payload: { parental_enabled?: boolean; safe_search_enabled?: boolean }, msg: string) => {
+    setCtrlBusy(true)
+    setCtrlMsg('')
+    try {
+      const res = await apiFetch<{
+        ok: boolean
+        policy: { parental_enabled: boolean; safe_search_enabled: boolean; blocked_services: string[] }
+      }>(`/api/blocking/device/${device.id}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+      setControls((prev) =>
+        prev
+          ? {
+              ...prev,
+              parental_enabled: res.policy.parental_enabled,
+              safe_search_enabled: res.policy.safe_search_enabled,
+              blocked_services: res.policy.blocked_services,
+            }
+          : prev,
+      )
+      setCtrlMsg(msg)
+    } catch (err) {
+      setCtrlMsg(err instanceof Error ? err.message : 'Failed to update device policy')
+    } finally {
+      setCtrlBusy(false)
+    }
+  }
+
   const maxHourBytes = Math.max(1024, ...timeline.map((h) => h.total_bytes || 0))
   const selectedHour = activeHourIdx !== null ? timeline[activeHourIdx] : null
   const bandText =
@@ -384,7 +421,59 @@ export function DeviceDrawer({ device, activeServices = [], lastDomain = '', onC
             </div>
 
             {controls?.adguard_connected && (
-              <div className="space-y-2">
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={ctrlBusy}
+                    onClick={() =>
+                      updateDeviceSafety(
+                        { parental_enabled: !controls.parental_enabled },
+                        controls.parental_enabled ? 'Adult filter disabled' : 'Adult sites blocked',
+                      )
+                    }
+                    className={`rounded-[8px] border px-2.5 py-2 text-left text-[12px] transition-colors cursor-pointer disabled:opacity-50 ${
+                      controls.parental_enabled
+                        ? 'border-[#e5484d]/40 bg-[#e5484d]/15 text-[#f2a2a4]'
+                        : 'border-[rgba(237,237,237,0.08)] bg-[#141415] text-[#a1a1a6] hover:text-[#ededed]'
+                    }`}
+                  >
+                    <div className="font-medium text-[#ededed]">Adult websites</div>
+                    <div className="text-[11px]">{controls.parental_enabled ? 'Blocked' : 'Allowed'}</div>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={ctrlBusy}
+                    onClick={() =>
+                      updateDeviceSafety(
+                        { safe_search_enabled: !controls.safe_search_enabled },
+                        controls.safe_search_enabled ? 'Safe Search disabled' : 'Safe Search enabled',
+                      )
+                    }
+                    className={`rounded-[8px] border px-2.5 py-2 text-left text-[12px] transition-colors cursor-pointer disabled:opacity-50 ${
+                      controls.safe_search_enabled
+                        ? 'border-[#4cc38a]/40 bg-[#4cc38a]/15 text-[#9de3c1]'
+                        : 'border-[rgba(237,237,237,0.08)] bg-[#141415] text-[#a1a1a6] hover:text-[#ededed]'
+                    }`}
+                  >
+                    <div className="font-medium text-[#ededed]">Safe Search</div>
+                    <div className="text-[11px]">{controls.safe_search_enabled ? 'On' : 'Off'}</div>
+                  </button>
+                </div>
+
+                {onManageBlocking && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onManageBlocking(device.id)
+                      onClose()
+                    }}
+                    className="text-[12px] text-[#52a8ff] hover:underline cursor-pointer"
+                  >
+                    Manage all blocking rules and custom websites →
+                  </button>
+                )}
+
                 <div className="text-[12px] text-[#85858b]">Block services (AdGuard Home)</div>
                 <div className="flex flex-wrap gap-1.5">
                   {POPULAR_BLOCK_SERVICES.map((svc) => {

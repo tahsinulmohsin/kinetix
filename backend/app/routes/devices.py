@@ -14,7 +14,7 @@ from ..auth import get_current_user
 from ..config import settings
 from ..db import get_db
 from ..workers.adguard import (
-    get_adguard_client_blocked_services,
+    get_adguard_client_policy,
     set_adguard_client_blocked_services,
 )
 from ..workers.alerts import alert_manager
@@ -352,8 +352,10 @@ async def device_controls(device_id: int, _: dict = Depends(get_current_user)):
     wan_allowed = bool(meta.get("wan_allowed", True))
     protected = ip in (settings.gateway_ip, "192.168.31.10", "127.0.0.1")
     has_mac = len(re.sub(r"[^0-9a-fA-F]", "", mac_l)) == 12
-    ag = await get_adguard_client_blocked_services(ip) if ip else {
+    ag = await get_adguard_client_policy(ip) if ip else {
         "blocked_services": [],
+        "parental_enabled": False,
+        "safe_search_enabled": False,
         "adguard_connected": False,
     }
     return {
@@ -362,6 +364,8 @@ async def device_controls(device_id: int, _: dict = Depends(get_current_user)):
         "pause_supported": pause_supported,
         "protected": protected,
         "blocked_services": ag.get("blocked_services", []),
+        "parental_enabled": bool(ag.get("parental_enabled", False)),
+        "safe_search_enabled": bool(ag.get("safe_search_enabled", False)),
         "adguard_connected": bool(ag.get("adguard_connected", False)),
     }
 

@@ -509,6 +509,485 @@ async def set_adguard_client_blocked_services(ip: str, display_name: str, servic
         return {"ok": False, "message": f"AdGuard request failed: {exc.__class__.__name__}"}
 
 
+NSFW_FILTER_URL = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/nsfw.txt"
+NSFW_FILTER_NAME = "Kinetix Adult / NSFW Blocklist (HaGeZi)"
+
+BLOCK_CATEGORIES: list[dict[str, Any]] = [
+    {
+        "id": "adult_dating",
+        "name": "Adult & Dating",
+        "description": "Adult platforms, dating apps, and imageboards",
+        "services": ["onlyfans", "tinder", "grindr", "plenty_of_fish", "4chan"],
+    },
+    {
+        "id": "social",
+        "name": "Social Media",
+        "description": "Social networks and short-form feeds",
+        "services": [
+            "facebook", "instagram", "tiktok", "twitter", "snapchat",
+            "reddit", "pinterest", "linkedin", "tumblr", "bluesky",
+            "mastodon", "9gag", "vk", "weibo", "xiaohongshu",
+        ],
+    },
+    {
+        "id": "streaming",
+        "name": "Streaming & Video",
+        "description": "Video, movie, anime, and music streaming",
+        "services": [
+            "youtube", "netflix", "twitch", "disneyplus", "amazon_streaming",
+            "apple_streaming", "hbomax", "max", "hulu", "crunchyroll",
+            "dailymotion", "vimeo", "bilibili", "spotify", "soundcloud",
+            "deezer", "tidal",
+        ],
+    },
+    {
+        "id": "gaming",
+        "name": "Gaming",
+        "description": "Game stores, consoles, and multiplayer platforms",
+        "services": [
+            "steam", "roblox", "epic_games", "minecraft", "valorant",
+            "leagueoflegends", "riot_games", "playstation", "xboxlive",
+            "nintendo", "activision_blizzard", "electronic_arts",
+            "ubisoft", "rockstar_games",
+        ],
+    },
+    {
+        "id": "messaging",
+        "name": "Messaging",
+        "description": "Chat and voice messaging apps",
+        "services": [
+            "whatsapp", "telegram", "discord", "viber", "signal",
+            "wechat", "line", "kakaotalk", "slack", "microsoft_teams",
+        ],
+    },
+    {
+        "id": "gambling",
+        "name": "Gambling & Betting",
+        "description": "Sports betting and online gambling services",
+        "services": ["betano", "betfair", "betway", "blaze", "fdj_united"],
+    },
+    {
+        "id": "ai",
+        "name": "AI Tools",
+        "description": "Conversational AI assistants and chatbots",
+        "services": [
+            "chatgpt", "claude", "gemini", "copilot", "deepseek",
+            "grok", "perplexity", "meta_ai", "qwen",
+        ],
+    },
+    {
+        "id": "shopping",
+        "name": "Shopping",
+        "description": "E-commerce marketplaces",
+        "services": ["amazon", "aliexpress", "ebay", "shein", "shopee", "temu", "lazada"],
+    },
+    {
+        "id": "bypass",
+        "name": "DNS Bypass Prevention",
+        "description": "Block private relay endpoints that bypass DNS filtering",
+        "services": ["icloud_private_relay"],
+    },
+]
+
+
+def normalize_block_domain(raw: str) -> str:
+    s = (raw or "").strip().lower()
+    for prefix in ("https://", "http://"):
+        if s.startswith(prefix):
+            s = s[len(prefix):]
+    s = s.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if ":" in s:
+        s = s.split(":", 1)[0]
+    s = s.strip(".")
+    if s.startswith("*."):
+        s = s[2:]
+    if not s or "." not in s or not DOMAIN_RE.match(s):
+        return ""
+    return s
+
+
+async def get_adguard_global_blocking() -> dict[str, Any]:
+    db = await get_db()
+    url, auth = await _get_adguard_cfg(db)
+    empty = {
+        "adguard_connected": False,
+        "parental_enabled": False,
+        "nsfw_list_enabled": False,
+        "nsfw_list_rules_count": 0,
+        "safe_search_enabled": False,
+        "blocked_services": [],
+        "blocking_mode": "default",
+        "blocking_ipv4": "",
+        "blocking_ipv6": "",
+    }
+    if not url:
+        return empty
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r_par, r_ss, r_bs, r_dns, r_flt = await asyncio.gather(
+                client.get(f"{url}/control/parental/status", auth=auth),
+                client.get(f"{url}/control/safesearch/status", auth=auth),
+                client.get(f"{url}/control/blocked_services/get", auth=auth),
+                client.get(f"{url}/control/dns_info", auth=auth),
+                client.get(f"{url}/control/filtering/status", auth=auth),
+            )
+            if r_dns.status_code != 200:
+                return empty
+            par = r_par.json() if r_par.status_code == 200 else {}
+            ss = r_ss.json() if r_ss.status_code == 200 else {}
+            bs = r_bs.json() if r_bs.status_code == 200 else {}
+            dns = r_dns.json() if r_dns.status_code == 200 else {}
+            flt = r_flt.json() if r_flt.status_code == 200 else {}
+
+            nsfw_enabled = False
+            nsfw_rules = 0
+            for f in flt.get("filters") or []:
+                furl = str(f.get("url") or "").lower()
+                fname = str(f.get("name") or "").lower()
+                if furl == NSFW_FILTER_URL.lower() or "nsfw" in furl or "adult / nsfw" in fname:
+                    nsfw_enabled = bool(f.get("enabled", False))
+                    nsfw_rules = int(f.get("rules_count") or 0)
+                    break
+
+            return {
+                "adguard_connected": True,
+                "parental_enabled": bool(par.get("enabled", False)),
+                "nsfw_list_enabled": nsfw_enabled,
+                "nsfw_list_rules_count": nsfw_rules,
+                "safe_search_enabled": bool(ss.get("enabled", False)),
+                "blocked_services": list(bs.get("ids") or []),
+                "blocking_mode": str(dns.get("blocking_mode") or "default"),
+                "blocking_ipv4": str(dns.get("blocking_ipv4") or ""),
+                "blocking_ipv6": str(dns.get("blocking_ipv6") or ""),
+            }
+    except Exception:
+        return empty
+
+
+async def set_adguard_global_parental(enabled: bool) -> dict[str, Any]:
+    db = await get_db()
+    url, auth = await _get_adguard_cfg(db)
+    if not url:
+        return {"ok": False, "message": "AdGuard Home URL is not configured"}
+    ep = "/control/parental/enable" if enabled else "/control/parental/disable"
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.post(f"{url}{ep}", auth=auth)
+            if r.status_code != 200:
+                return {"ok": False, "message": f"AdGuard parental HTTP {r.status_code}"}
+            return {"ok": True, "enabled": enabled}
+    except Exception as exc:
+        return {"ok": False, "message": f"AdGuard request failed: {exc.__class__.__name__}"}
+
+
+async def set_adguard_nsfw_blocklist(enabled: bool) -> dict[str, Any]:
+    db = await get_db()
+    url, auth = await _get_adguard_cfg(db)
+    if not url:
+        return {"ok": False, "message": "AdGuard Home URL is not configured"}
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            r = await client.get(f"{url}/control/filtering/status", auth=auth)
+            if r.status_code != 200:
+                return {"ok": False, "message": f"AdGuard filtering status HTTP {r.status_code}"}
+            filters = r.json().get("filters") or []
+            existing = None
+            for f in filters:
+                furl = str(f.get("url") or "").lower()
+                fname = str(f.get("name") or "").lower()
+                if furl == NSFW_FILTER_URL.lower() or "nsfw" in furl or "adult / nsfw" in fname:
+                    existing = f
+                    break
+            if existing is None:
+                if not enabled:
+                    return {"ok": True, "enabled": False, "rules_count": 0}
+                ar = await client.post(
+                    f"{url}/control/filtering/add_url",
+                    json={"name": NSFW_FILTER_NAME, "url": NSFW_FILTER_URL, "whitelist": False},
+                    auth=auth,
+                )
+                if ar.status_code != 200:
+                    return {"ok": False, "message": f"AdGuard add_url HTTP {ar.status_code}: {ar.text[:120]}"}
+            else:
+                sr = await client.post(
+                    f"{url}/control/filtering/set_url",
+                    json={
+                        "url": existing["url"],
+                        "data": {
+                            "name": existing.get("name") or NSFW_FILTER_NAME,
+                            "url": existing["url"],
+                            "enabled": enabled,
+                        },
+                        "whitelist": False,
+                    },
+                    auth=auth,
+                )
+                if sr.status_code != 200:
+                    return {"ok": False, "message": f"AdGuard set_url HTTP {sr.status_code}"}
+            return {"ok": True, "enabled": enabled}
+    except Exception as exc:
+        return {"ok": False, "message": f"AdGuard request failed: {exc.__class__.__name__}"}
+
+
+async def set_adguard_global_safesearch(enabled: bool) -> dict[str, Any]:
+    db = await get_db()
+    url, auth = await _get_adguard_cfg(db)
+    if not url:
+        return {"ok": False, "message": "AdGuard Home URL is not configured"}
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            cur_r = await client.get(f"{url}/control/safesearch/status", auth=auth)
+            payload = cur_r.json() if cur_r.status_code == 200 else {
+                "bing": True, "duckduckgo": True, "ecosia": True,
+                "google": True, "pixabay": True, "yandex": True, "youtube": True,
+            }
+            payload["enabled"] = bool(enabled)
+            r = await client.put(f"{url}/control/safesearch/settings", json=payload, auth=auth)
+            if r.status_code != 200:
+                return {"ok": False, "message": f"AdGuard safesearch HTTP {r.status_code}"}
+            return {"ok": True, "enabled": enabled}
+    except Exception as exc:
+        return {"ok": False, "message": f"AdGuard request failed: {exc.__class__.__name__}"}
+
+
+async def set_adguard_global_blocked_services(service_ids: list[str]) -> dict[str, Any]:
+    db = await get_db()
+    url, auth = await _get_adguard_cfg(db)
+    if not url:
+        return {"ok": False, "message": "AdGuard Home URL is not configured"}
+    clean_ids = sorted({str(s).strip().lower() for s in service_ids if str(s).strip()})
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            gr = await client.get(f"{url}/control/blocked_services/get", auth=auth)
+            schedule = (gr.json().get("schedule") if gr.status_code == 200 else None) or {"time_zone": "Asia/Dhaka"}
+            ur = await client.put(
+                f"{url}/control/blocked_services/update",
+                json={"ids": clean_ids, "schedule": schedule},
+                auth=auth,
+            )
+            if ur.status_code != 200:
+                # Fallback for older AdGuard Home releases
+                pr = await client.post(f"{url}/control/blocked_services/set", json=clean_ids, auth=auth)
+                if pr.status_code != 200:
+                    return {"ok": False, "message": f"AdGuard blocked_services HTTP {ur.status_code}"}
+            return {"ok": True, "blocked_services": clean_ids}
+    except Exception as exc:
+        return {"ok": False, "message": f"AdGuard request failed: {exc.__class__.__name__}"}
+
+
+async def set_adguard_blocking_mode(mode: str, ipv4: str = "", ipv6: str = "") -> dict[str, Any]:
+    if mode not in ("default", "custom_ip"):
+        return {"ok": False, "message": "Mode must be default or custom_ip"}
+    db = await get_db()
+    url, auth = await _get_adguard_cfg(db)
+    if not url:
+        return {"ok": False, "message": "AdGuard Home URL is not configured"}
+    payload: dict[str, Any] = {"blocking_mode": mode}
+    if mode == "custom_ip":
+        if not ipv4.strip():
+            return {"ok": False, "message": "Block page IPv4 address is required for custom_ip mode"}
+        payload["blocking_ipv4"] = ipv4.strip()
+        payload["blocking_ipv6"] = ipv6.strip()
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.post(f"{url}/control/dns_config", json=payload, auth=auth)
+            if r.status_code != 200:
+                return {"ok": False, "message": f"AdGuard dns_config HTTP {r.status_code}: {r.text[:120]}"}
+            return {"ok": True, "blocking_mode": mode, "blocking_ipv4": payload.get("blocking_ipv4", "")}
+    except Exception as exc:
+        return {"ok": False, "message": f"AdGuard request failed: {exc.__class__.__name__}"}
+
+
+async def get_adguard_client_policy(ip: str) -> dict[str, Any]:
+    db = await get_db()
+    url, auth = await _get_adguard_cfg(db)
+    default_out = {
+        "exists": False,
+        "name": "",
+        "parental_enabled": False,
+        "safe_search_enabled": False,
+        "blocked_services": [],
+        "use_global_settings": True,
+        "use_global_blocked_services": True,
+        "adguard_connected": False,
+    }
+    if not url or not ip:
+        return default_out
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            r = await client.get(f"{url}/control/clients", auth=auth)
+            if r.status_code != 200:
+                return default_out
+            clients = r.json().get("clients") or []
+            for c in clients:
+                ids = [str(x) for x in (c.get("ids") or [])]
+                if ip in ids:
+                    ss = c.get("safe_search") or {}
+                    return {
+                        "exists": True,
+                        "name": str(c.get("name") or ""),
+                        "parental_enabled": bool(c.get("parental_enabled", False)),
+                        "safe_search_enabled": bool(ss.get("enabled", False)) if isinstance(ss, dict) else False,
+                        "blocked_services": list(c.get("blocked_services") or []),
+                        "use_global_settings": bool(c.get("use_global_settings", True)),
+                        "use_global_blocked_services": bool(c.get("use_global_blocked_services", True)),
+                        "adguard_connected": True,
+                    }
+            return {**default_out, "adguard_connected": True}
+    except Exception:
+        return default_out
+
+
+async def set_adguard_client_policy(
+    ip: str,
+    display_name: str,
+    parental_enabled: Optional[bool] = None,
+    safe_search_enabled: Optional[bool] = None,
+    blocked_services: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    clean_ip = (ip or "").strip()
+    if not clean_ip:
+        return {"ok": False, "message": "Device IP is required"}
+    db = await get_db()
+    url, auth = await _get_adguard_cfg(db)
+    if not url:
+        return {"ok": False, "message": "AdGuard Home URL is not configured"}
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(f"{url}/control/clients", auth=auth)
+            if r.status_code != 200:
+                return {"ok": False, "message": f"AdGuard clients HTTP {r.status_code}"}
+            clients = r.json().get("clients") or []
+            existing = next((c for c in clients if clean_ip in [str(x) for x in (c.get("ids") or [])]), None)
+
+            default_ss = {
+                "enabled": False, "bing": True, "duckduckgo": True, "ecosia": True,
+                "google": True, "pixabay": True, "yandex": True, "youtube": True,
+            }
+
+            if existing is not None:
+                data = dict(existing)
+                ss = dict(data.get("safe_search") or default_ss)
+                if parental_enabled is not None:
+                    data["parental_enabled"] = bool(parental_enabled)
+                    data["use_global_settings"] = False
+                if safe_search_enabled is not None:
+                    ss["enabled"] = bool(safe_search_enabled)
+                    if bool(safe_search_enabled):
+                        for k in ("bing", "duckduckgo", "ecosia", "google", "pixabay", "yandex", "youtube"):
+                            ss.setdefault(k, True)
+                            ss[k] = True
+                    data["safe_search"] = ss
+                    data["use_global_settings"] = False
+                if blocked_services is not None:
+                    clean_svcs = sorted({str(s).strip().lower() for s in blocked_services if str(s).strip()})
+                    data["blocked_services"] = clean_svcs
+                    data["use_global_blocked_services"] = len(clean_svcs) == 0
+                ur = await client.post(
+                    f"{url}/control/clients/update",
+                    json={"name": existing["name"], "data": data},
+                    auth=auth,
+                )
+                if ur.status_code != 200:
+                    return {"ok": False, "message": f"AdGuard update client HTTP {ur.status_code}"}
+                out_data = data
+            else:
+                ss = dict(default_ss)
+                if safe_search_enabled is not None:
+                    ss["enabled"] = bool(safe_search_enabled)
+                clean_svcs = (
+                    sorted({str(s).strip().lower() for s in blocked_services if str(s).strip()})
+                    if blocked_services is not None
+                    else []
+                )
+                use_global = parental_enabled is None and safe_search_enabled is None
+                out_data = {
+                    "name": f"{display_name.strip() or clean_ip} ({clean_ip})",
+                    "ids": [clean_ip],
+                    "use_global_settings": use_global,
+                    "filtering_enabled": True,
+                    "parental_enabled": bool(parental_enabled) if parental_enabled is not None else False,
+                    "safebrowsing_enabled": False,
+                    "safe_search": ss,
+                    "use_global_blocked_services": len(clean_svcs) == 0,
+                    "blocked_services": clean_svcs,
+                    "tags": [],
+                    "upstreams": [],
+                }
+                ar = await client.post(f"{url}/control/clients/add", json=out_data, auth=auth)
+                if ar.status_code != 200:
+                    return {"ok": False, "message": f"AdGuard add client HTTP {ar.status_code}"}
+
+            return {
+                "ok": True,
+                "parental_enabled": bool(out_data.get("parental_enabled", False)),
+                "safe_search_enabled": bool((out_data.get("safe_search") or {}).get("enabled", False)),
+                "blocked_services": list(out_data.get("blocked_services") or []),
+                "use_global_settings": bool(out_data.get("use_global_settings", True)),
+            }
+    except Exception as exc:
+        return {"ok": False, "message": f"AdGuard request failed: {exc.__class__.__name__}"}
+
+
+async def apply_adguard_scoped_domain_rule(
+    domain: str,
+    scope: str,
+    device_ip: str = "",
+    block: bool = True,
+) -> dict[str, Any]:
+    clean = normalize_block_domain(domain)
+    if not clean:
+        return {"ok": False, "message": "Enter a valid domain name (for example, example.com)"}
+    if scope not in ("global", "device"):
+        return {"ok": False, "message": "Scope must be global or device"}
+    if scope == "device" and not device_ip.strip():
+        return {"ok": False, "message": "Device IP is required for per-device rules"}
+
+    db = await get_db()
+    url, auth = await _get_adguard_cfg(db)
+    if not url:
+        return {"ok": False, "message": "AdGuard Home URL is not configured"}
+
+    if scope == "global":
+        target_rule = f"||{clean}^$important"
+        remove_set = {
+            f"||{clean}^",
+            f"||{clean}^$important",
+            f"@@||{clean}^",
+            f"@@||{clean}^$important",
+        }
+    else:
+        ip_s = device_ip.strip()
+        target_rule = f"||{clean}^$client='{ip_s}',important"
+        remove_set = {
+            f"||{clean}^$client='{ip_s}'",
+            f"||{clean}^$client='{ip_s}',important",
+            f"@@||{clean}^$client='{ip_s}'",
+            f"@@||{clean}^$client='{ip_s}',important",
+        }
+
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(f"{url}/control/filtering/status", auth=auth)
+            if r.status_code != 200:
+                return {"ok": False, "message": f"AdGuard filtering status HTTP {r.status_code}"}
+            rules: list[str] = list(r.json().get("user_rules") or [])
+            # Preserve all comments and unrelated $client= rules
+            filtered = [line for line in rules if line.strip() not in remove_set]
+            if block:
+                filtered.append(target_rule)
+            sr = await client.post(
+                f"{url}/control/filtering/set_rules",
+                json={"rules": filtered},
+                auth=auth,
+            )
+            if sr.status_code != 200:
+                return {"ok": False, "message": f"AdGuard set_rules HTTP {sr.status_code}"}
+            return {"ok": True, "domain": clean, "rule": target_rule if block else ""}
+    except Exception as exc:
+        return {"ok": False, "message": f"AdGuard request failed: {exc.__class__.__name__}"}
+
+
 async def adguard_loop() -> None:
     await asyncio.sleep(3)
     async with httpx.AsyncClient(timeout=6.0) as client:

@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import settings
 from .db import close_db, init_db
-from .routes import activity, auth_routes, bandwidth, devices, events_settings, overview
+from .routes import activity, auth_routes, bandwidth, blocking, devices, events_settings, overview
 from .workers.adguard import adguard_loop
 from .workers.bandwidth import bandwidth_loop
 from .workers.discovery import discovery_loop
@@ -69,6 +69,7 @@ app.include_router(overview.router)
 app.include_router(bandwidth.router)
 app.include_router(devices.router)
 app.include_router(activity.router)
+app.include_router(blocking.router)
 app.include_router(events_settings.router)
 
 static_dir = settings.static_dir

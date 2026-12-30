@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.2.0 — 2026-12-31
+
+### Added
+- **Content blocking (entire network and per device):** New **Content blocking** tab powered by AdGuard Home with switches for Adult & Pornographic Websites (Parental filter), HaGeZi NSFW domain blocklist (global), and Force Safe Search.
+- **Service category bundles:** One-click Block all / Unblock all cards for Adult & Dating, Social Media, Streaming & Video, Gaming, Messaging, Gambling & Betting, AI Tools, Shopping, and DNS Bypass Prevention (iCloud Private Relay), with expandable per-service toggles and search across all 142 AdGuard services.
+- **Custom blocked websites:** Add or remove domain rules for the entire network (`||{domain}^$important`) or a specific device (`||{domain}^$client='{ip}',important`) with optional reason tags, preserving unrelated `$client=` rules and comments.
+- **Custom blocked webpage (`/blocked`):** Public, XSS-escaped dark-mode block page displaying the custom headline, message, blocked domain, reason, and footer, with a live WYSIWYG editor, accent color picker, and AdGuard DNS `custom_ip` redirect mode switch (includes copyable redirect URL and Nginx Proxy Manager setup note).
+- **Device drawer integration:** Added quick Adult websites and Safe Search switches plus a shortcut to open full per-device blocking rules.
+
 ## v1.1.0 — 2026-12-30
 
 ### Added

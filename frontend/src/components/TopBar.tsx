@@ -8,6 +8,7 @@ const TAB_TITLES: Record<TabId, string> = {
   bandwidth: 'Bandwidth usage',
   activity: 'Active services',
   devices: 'Devices',
+  blocking: 'Content blocking',
   settings: 'Events and settings',
 }
 
