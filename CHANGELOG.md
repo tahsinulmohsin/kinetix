@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.2.4 — 2026-12-31
+
+### Fixed
+- **Per-device global settings inheritance:** `set_adguard_client_policy()` now resets `use_global_settings` back to `true` when both per-device `parental_enabled` and `safe_search.enabled` are off, preventing devices from staying silently exempt from global Parental Control or Safe Search.
+- **Dual-stack custom block page IP:** `set_adguard_blocking_mode("custom_ip")` and `PUT /api/blocking/page` now support `blocking_ipv6` (auto-detecting the host's non-loopback IPv6 address when blank) and flush AdGuard's DNS cache when switching modes.
+
+### Added
+- **Inherited status labels and IPv6 redirect field:** Content blocking shows `Inherited (Blocked)` / `Inherited (On)` on per-device safety cards when global policy applies, and adds a Redirect IPv6 address field under Custom blocked webpage.
+
 ## v1.2.3 — 2026-12-31
 
 ### Fixed

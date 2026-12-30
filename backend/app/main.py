@@ -52,7 +52,7 @@ async def lifespan(app: FastAPI):
         logger.info("Kinetix stopped")
 
 
-app = FastAPI(title="Kinetix", version="1.2.3", lifespan=lifespan)
+app = FastAPI(title="Kinetix", version="1.2.4", lifespan=lifespan)
 
 # Security headers middleware
 @app.middleware("http")

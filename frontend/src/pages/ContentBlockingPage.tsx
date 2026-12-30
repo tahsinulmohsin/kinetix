@@ -63,6 +63,7 @@ export function ContentBlockingPage({
 
   const [bpMode, setBpMode] = useState<'default' | 'custom_ip'>('default')
   const [bpIp, setBpIp] = useState('192.168.31.10')
+  const [bpIpv6, setBpIpv6] = useState('')
   const [bpTitle, setBpTitle] = useState('Access to this website is blocked')
   const [bpMessage, setBpMessage] = useState('This domain is restricted by your network content policy.')
   const [bpFooter, setBpFooter] = useState('Contact your network administrator if you believe this is a mistake.')
@@ -85,6 +86,7 @@ export function ContentBlockingPage({
       setDevices(devRes.devices || [])
       setBpMode(ov.global.blocking_mode === 'custom_ip' ? 'custom_ip' : 'default')
       setBpIp(ov.block_page.ip || ov.global.blocking_ipv4 || '192.168.31.10')
+      setBpIpv6(ov.block_page.ipv6 || ov.global.blocking_ipv6 || '')
       setBpTitle(ov.block_page.title)
       setBpMessage(ov.block_page.message)
       setBpFooter(ov.block_page.footer)
@@ -320,6 +322,7 @@ export function ContentBlockingPage({
             accent: bpAccent,
             show_domain: bpShowDomain,
             ip: bpIp,
+            ipv6: bpIpv6,
             mode: bpMode,
           }),
         },
@@ -354,7 +357,9 @@ export function ContentBlockingPage({
   }, [data?.all_services, svcSearch])
 
   const adultEnabled = scope === 'global' ? Boolean(data?.global.parental_enabled) : Boolean(devPolicy?.parental_enabled)
+  const adultInherited = scope === 'device' && Boolean(devPolicy?.use_global_settings) && Boolean(data?.global.parental_enabled)
   const safeSearchEnabled = scope === 'global' ? Boolean(data?.global.safe_search_enabled) : Boolean(devPolicy?.safe_search_enabled)
+  const safeSearchInherited = scope === 'device' && Boolean(devPolicy?.use_global_settings) && Boolean(data?.global.safe_search_enabled)
   const controlsDisabled = busy || (scope === 'device' && devProtected)
   const homelab = data?.homelab_exemption
   const bypassDevices = useMemo(
@@ -660,15 +665,15 @@ export function ContentBlockingPage({
                   : updateDevice({ parental_enabled: !adultEnabled }, `Adult filter ${!adultEnabled ? 'enabled' : 'disabled'} for device`)
               }
               className={`text-left rounded-xl border p-4 transition-colors cursor-pointer disabled:opacity-50 ${
-                adultEnabled
+                adultEnabled || adultInherited
                   ? 'border-[#e5484d]/40 bg-[#e5484d]/10'
                   : 'border-[rgba(237,237,237,0.08)] bg-[#141415] hover:border-[rgba(237,237,237,0.16)]'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[13px] font-medium text-[#ededed]">Adult & pornographic sites</span>
-                <span className={`text-[11px] font-medium ${adultEnabled ? 'text-[#f2a2a4]' : 'text-[#85858b]'}`}>
-                  {adultEnabled ? 'Blocked' : 'Allowed'}
+                <span className={`text-[11px] font-medium ${adultEnabled || adultInherited ? 'text-[#f2a2a4]' : 'text-[#85858b]'}`}>
+                  {adultInherited ? 'Inherited (Blocked)' : adultEnabled ? 'Blocked' : 'Allowed'}
                 </span>
               </div>
               <p className="text-[12px] text-[#85858b] mt-1">
@@ -715,15 +720,15 @@ export function ContentBlockingPage({
                   : updateDevice({ safe_search_enabled: !safeSearchEnabled }, `Safe Search ${!safeSearchEnabled ? 'enabled' : 'disabled'} for device`)
               }
               className={`text-left rounded-xl border p-4 transition-colors cursor-pointer disabled:opacity-50 ${
-                safeSearchEnabled
+                safeSearchEnabled || safeSearchInherited
                   ? 'border-[#4cc38a]/40 bg-[#4cc38a]/10'
                   : 'border-[rgba(237,237,237,0.08)] bg-[#141415] hover:border-[rgba(237,237,237,0.16)]'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[13px] font-medium text-[#ededed]">Force Safe Search</span>
-                <span className={`text-[11px] font-medium ${safeSearchEnabled ? 'text-[#9de3c1]' : 'text-[#85858b]'}`}>
-                  {safeSearchEnabled ? 'On' : 'Off'}
+                <span className={`text-[11px] font-medium ${safeSearchEnabled || safeSearchInherited ? 'text-[#9de3c1]' : 'text-[#85858b]'}`}>
+                  {safeSearchInherited ? 'Inherited (On)' : safeSearchEnabled ? 'On' : 'Off'}
                 </span>
               </div>
               <p className="text-[12px] text-[#85858b] mt-1">
@@ -1004,15 +1009,27 @@ export function ContentBlockingPage({
             </div>
 
             {bpMode === 'custom_ip' && (
-              <div>
-                <label htmlFor="bp-ip" className="block text-[12px] text-[#85858b] mb-1">Redirect IPv4 address</label>
-                <input
-                  id="bp-ip"
-                  value={bpIp}
-                  onChange={(e) => setBpIp(e.target.value)}
-                  placeholder="192.168.31.10"
-                  className="w-full h-9 rounded-lg border border-[rgba(237,237,237,0.12)] bg-[#141415] px-3 text-[13px] text-[#ededed] tabular-nums"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="bp-ip" className="block text-[12px] text-[#85858b] mb-1">Redirect IPv4 address</label>
+                  <input
+                    id="bp-ip"
+                    value={bpIp}
+                    onChange={(e) => setBpIp(e.target.value)}
+                    placeholder="192.168.31.10"
+                    className="w-full h-9 rounded-lg border border-[rgba(237,237,237,0.12)] bg-[#141415] px-3 text-[13px] text-[#ededed] tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="bp-ipv6" className="block text-[12px] text-[#85858b] mb-1">Redirect IPv6 address</label>
+                  <input
+                    id="bp-ipv6"
+                    value={bpIpv6}
+                    onChange={(e) => setBpIpv6(e.target.value)}
+                    placeholder="Auto-detected host IPv6"
+                    className="w-full h-9 rounded-lg border border-[rgba(237,237,237,0.12)] bg-[#141415] px-3 text-[13px] text-[#ededed] tabular-nums"
+                  />
+                </div>
               </div>
             )}
 

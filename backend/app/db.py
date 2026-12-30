@@ -404,6 +404,7 @@ async def init_db() -> aiosqlite.Connection:
         "block_page_accent": "red",
         "block_page_show_domain": "1",
         "block_page_ip": "192.168.31.10",
+        "block_page_ipv6": "",
         "homelab_exempt_enabled": "1",
         "homelab_exempt_ips": "",
     }

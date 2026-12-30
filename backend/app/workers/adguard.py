@@ -861,6 +861,20 @@ async def set_adguard_global_blocked_services(service_ids: list[str]) -> dict[st
         return {"ok": False, "message": f"AdGuard request failed: {exc.__class__.__name__}"}
 
 
+def detect_host_lan_ipv6(fallback: str = "") -> str:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
+            s.connect(("2606:4700:4700::1111", 80))
+            ip6 = str(s.getsockname()[0] or "").split("%", 1)[0].strip()
+            if ip6:
+                addr = ipaddress.ip_address(ip6)
+                if addr.version == 6 and not addr.is_loopback and not addr.is_link_local:
+                    return ip6
+    except Exception:
+        pass
+    return fallback
+
+
 async def set_adguard_blocking_mode(mode: str, ipv4: str = "", ipv6: str = "") -> dict[str, Any]:
     if mode not in ("default", "custom_ip"):
         return {"ok": False, "message": "Mode must be default or custom_ip"}
@@ -873,13 +887,18 @@ async def set_adguard_blocking_mode(mode: str, ipv4: str = "", ipv6: str = "") -
         if not ipv4.strip():
             return {"ok": False, "message": "Block page IPv4 address is required for custom_ip mode"}
         payload["blocking_ipv4"] = ipv4.strip()
-        payload["blocking_ipv6"] = ipv6.strip()
+        payload["blocking_ipv6"] = ipv6.strip() or detect_host_lan_ipv6()
     try:
         async with httpx.AsyncClient(timeout=6.0) as client:
             r = await client.post(f"{url}/control/dns_config", json=payload, auth=auth)
             if r.status_code != 200:
                 return {"ok": False, "message": f"AdGuard dns_config HTTP {r.status_code}: {r.text[:120]}"}
-            return {"ok": True, "blocking_mode": mode, "blocking_ipv4": payload.get("blocking_ipv4", "")}
+            return {
+                "ok": True,
+                "blocking_mode": mode,
+                "blocking_ipv4": payload.get("blocking_ipv4", ""),
+                "blocking_ipv6": payload.get("blocking_ipv6", ""),
+            }
     except Exception as exc:
         return {"ok": False, "message": f"AdGuard request failed: {exc.__class__.__name__}"}
 
@@ -960,7 +979,6 @@ async def set_adguard_client_policy(
                 ss = dict(data.get("safe_search") or default_ss)
                 if parental_enabled is not None:
                     data["parental_enabled"] = bool(parental_enabled)
-                    data["use_global_settings"] = False
                 if safe_search_enabled is not None:
                     ss["enabled"] = bool(safe_search_enabled)
                     if bool(safe_search_enabled):
@@ -968,7 +986,14 @@ async def set_adguard_client_policy(
                             ss.setdefault(k, True)
                             ss[k] = True
                     data["safe_search"] = ss
-                    data["use_global_settings"] = False
+                if parental_enabled is not None or safe_search_enabled is not None:
+                    any_custom_safety = bool(data.get("parental_enabled", False)) or bool(
+                        (data.get("safe_search") or {}).get("enabled", False)
+                    )
+                    if any_custom_safety:
+                        data["use_global_settings"] = False
+                    elif bool(data.get("filtering_enabled", True)):
+                        data["use_global_settings"] = True
                 if blocked_services is not None:
                     clean_svcs = sorted({str(s).strip().lower() for s in blocked_services if str(s).strip()})
                     data["blocked_services"] = clean_svcs
@@ -990,7 +1015,7 @@ async def set_adguard_client_policy(
                     if blocked_services is not None
                     else []
                 )
-                use_global = parental_enabled is None and safe_search_enabled is None
+                use_global = not (bool(parental_enabled) or bool(safe_search_enabled))
                 out_data = {
                     "name": f"{display_name.strip() or clean_ip} ({clean_ip})",
                     "ids": _merge_client_ids([], clean_ip, ipv6_addrs),

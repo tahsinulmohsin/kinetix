@@ -15,6 +15,7 @@ from ..workers.adguard import (
     BLOCK_CATEGORIES,
     apply_adguard_scoped_domain_rule,
     clear_adguard_dns_cache,
+    detect_host_lan_ipv6,
     ensure_homelab_exemption,
     get_adguard_client_policy,
     get_adguard_global_blocking,
@@ -70,6 +71,7 @@ class BlockPageUpdateBody(BaseModel):
     accent: Optional[str] = None
     show_domain: Optional[bool] = None
     ip: Optional[str] = None
+    ipv6: Optional[str] = None
     mode: Optional[str] = None
 
 
@@ -91,6 +93,7 @@ async def _read_block_page_config(db) -> dict:
         "accent": raw.get("block_page_accent") if raw.get("block_page_accent") in ACCENT_STYLES else "red",
         "show_domain": str(raw.get("block_page_show_domain", "1")) != "0",
         "ip": raw.get("block_page_ip") or "192.168.31.10",
+        "ipv6": raw.get("block_page_ipv6") or detect_host_lan_ipv6(),
     }
 
 
@@ -555,13 +558,18 @@ async def update_block_page(body: BlockPageUpdateBody, _: dict = Depends(get_cur
         await set_setting(db, "block_page_show_domain", "1" if body.show_domain else "0")
     if body.ip is not None:
         await set_setting(db, "block_page_ip", body.ip.strip())
+    if body.ipv6 is not None:
+        await set_setting(db, "block_page_ipv6", body.ipv6.strip())
 
     mode_res = None
     if body.mode in ("default", "custom_ip"):
-        ip_val = (body.ip or (await _read_block_page_config(db))["ip"]).strip()
-        mode_res = await set_adguard_blocking_mode(body.mode, ipv4=ip_val)
+        cur_cfg = await _read_block_page_config(db)
+        ip_val = (body.ip if body.ip is not None else cur_cfg["ip"]).strip()
+        ipv6_val = (body.ipv6 if body.ipv6 is not None else cur_cfg["ipv6"]).strip()
+        mode_res = await set_adguard_blocking_mode(body.mode, ipv4=ip_val, ipv6=ipv6_val)
         if not mode_res.get("ok"):
             raise HTTPException(status_code=502, detail=mode_res.get("message") or "AdGuard blocking mode update failed")
+        await clear_adguard_dns_cache()
 
     return {
         "ok": True,

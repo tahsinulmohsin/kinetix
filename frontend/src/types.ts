@@ -301,6 +301,7 @@ export interface BlockPageConfig {
   accent: 'red' | 'amber' | 'blue' | 'neutral'
   show_domain: boolean
   ip: string
+  ipv6?: string
 }
 
 export interface GlobalBlockingPolicy {
